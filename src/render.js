@@ -1,56 +1,299 @@
 // Canvas rendering only: this file does not decide gameplay outcomes.
 (() => {
+  const W = 960, H = 540;
+  const SX = 15, SY = 8.8;                  // pixels per yard (long, wide)
+  const TOP = (H - FIELD_W * SY) / 2;
+  const VIEW = W / SX;                      // yards of field visible at once
+
+  const TEAMS = {
+    off: { jersey: "#3978d6", trim: "#f5f5ef", helmet: "#f2d45c", pants: "#e8ecf2" },
+    def: { jersey: "#d94f45", trim: "#fff1ea", helmet: "#2b2f38", pants: "#d8cfc4" }
+  };
+
   class GameRenderer {
-    constructor(canvas, game) { this.canvas=canvas; this.ctx=canvas.getContext("2d"); this.game=game; }
-    draw() {
-      const c=this.ctx,g=this.game;
-      c.clearRect(0,0,960,540);
-      c.fillStyle="#286b3d"; c.fillRect(0,0,960,540);
-      // Alternating turf stripes.
-      for(let x=0;x<960;x+=80){c.fillStyle=(x/80)%2?"#2d7543":"#286b3d";c.fillRect(x,0,80,540);}
-      // End zones and field boundaries.
-      c.fillStyle="#1e5036";c.fillRect(0,48,45,444);c.fillRect(915,48,45,444);
-      c.strokeStyle="#e7f0d7";c.lineWidth=3;c.strokeRect(44,48,872,444);
-      c.lineWidth=2;c.strokeStyle="rgba(238,246,220,.75)";
-      for(let x=100;x<920;x+=80){c.beginPath();c.moveTo(x,49);c.lineTo(x,491);c.stroke();}
-      // Hash marks.
-      c.lineWidth=1;for(let x=70;x<920;x+=20){c.beginPath();c.moveTo(x,260);c.lineTo(x+7,260);c.stroke();}
-      c.fillStyle="rgba(255,255,255,.65)";c.font="bold 15px monospace";
-      for(let x=120;x<900;x+=160){const n=Math.round((x-40)/8);c.fillText(String(n),x,80);c.fillText(String(n),x,475);}
-      // First-down marker and line of scrimmage.
-      c.setLineDash([8,7]);c.strokeStyle="#f4d45d";c.lineWidth=2;c.beginPath();c.moveTo(360,49);c.lineTo(360,491);c.stroke();c.setLineDash([]);
-      c.strokeStyle="#f5f5ef";c.lineWidth=2;c.beginPath();c.moveTo(250,49);c.lineTo(250,491);c.stroke();
-      this.drawPlayer(g.qb,"#f5f0d4","QB");
-      for(const r of g.receivers)this.drawPlayer(r,"#8bd8ff",String(r.number));
-      for(const d of g.defenders)this.drawPlayer(d,"#f08b79","D");
-      if(g.ball.owner==="air"||g.ball.owner==="qb"||g.ball.owner==="receiver") this.drawBall(g.ball.x,g.ball.y);
-      if(g.ball.owner==="qb") this.drawAim();
-      if(g.playState==="ready"||g.playState==="over") {
-        c.fillStyle="rgba(5,12,8,.66)";c.fillRect(280,215,400,105);
-        c.strokeStyle="#b8ed75";c.strokeRect(280,215,400,105);
-        c.fillStyle="#f3f5e9";c.textAlign="center";c.font="bold 19px monospace";
-        c.fillText(g.playState==="ready"?"READY FOR THE SNAP":"PLAY COMPLETE",480,255);
-        c.font="13px monospace";c.fillStyle="#b8ed75";
-        c.fillText(g.playState==="ready"?"Move the QB or click to start":"Press NEW PLAY to continue",480,284);
-        c.textAlign="left";
+    constructor(canvas, game) {
+      this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.game = game;
+      this.camX = 0;
+    }
+
+    // World (yards) <-> screen (pixels)
+    sx(x) { return (x - this.camX) * SX; }
+    sy(y) { return TOP + y * SY; }
+    toWorld(px, py) { return { x: px / SX + this.camX, y: (py - TOP) / SY }; }
+    dragToYards(dx, dy) { const power = 3.2; return { x: dx * power / SX, y: dy * power / SY }; }
+
+    updateCamera(dt) {
+      const g = this.game;
+      const focus = g.state === "live" || g.state === "over" ? g.ball.x : g.ballOn;
+      const lead = g.ball.state === "carried" && g.state === "live" ? 22 : 18;
+      const target = Math.max(-12, Math.min(112 - VIEW, focus - lead));
+      // Cut straight to a new formation, otherwise glide.
+      if (g.state === "ready" && g.stateTime < 0.05) this.camX = target;
+      else this.camX += (target - this.camX) * Math.min(1, dt * 5);
+    }
+
+    draw(dt = 1 / 60) {
+      const c = this.ctx, g = this.game;
+      this.updateCamera(dt);
+      c.imageSmoothingEnabled = false;
+      this.drawField();
+      this.drawMarkers();
+      if (g.state === "ready") this.drawRoutes();
+
+      const showBall = g.ball.state !== "dead";
+      // Players lower on the screen are drawn in front.
+      for (const p of [...g.players].sort((a, b) => a.y - b.y)) this.drawPlayer(p);
+      if (g.state === "ready") this.drawReceiverTags();
+      if (showBall) this.drawBall();
+      if (g.aim && g.aim.x !== null) this.drawAim();
+      if (g.pass && g.ball.state === "air") this.drawTarget(g.pass.tx, g.pass.ty);
+      this.drawOverlay();
+    }
+
+    drawField() {
+      const c = this.ctx;
+      c.fillStyle = "#1a2a22"; c.fillRect(0, 0, W, H);
+      this.drawCrowd(0, TOP - 8);
+      this.drawCrowd(H - TOP + 8, H);
+      const top = this.sy(0), height = FIELD_W * SY;
+
+      // Alternating five-yard turf stripes.
+      for (let x = 0; x < 100; x += 5) {
+        c.fillStyle = (x / 5) % 2 ? "#33804a" : "#2c7342";
+        c.fillRect(Math.floor(this.sx(x)), top, Math.ceil(5 * SX) + 1, height);
+      }
+      this.drawEndZone(-10, "#245494", "HOME", -Math.PI / 2);
+      this.drawEndZone(100, "#9a352f", "AWAY", Math.PI / 2);
+
+      c.fillStyle = "rgba(240,247,228,.85)";
+      for (let x = 0; x <= 100; x += 5) c.fillRect(Math.round(this.sx(x)) - 1, top, x % 100 === 0 ? 4 : 2, height);
+      // One-yard hash marks.
+      for (let x = 1; x < 100; x++) {
+        const px = Math.round(this.sx(x));
+        for (const y of [1, FIELD_W / 2 - 4, FIELD_W / 2 + 4, FIELD_W - 1]) c.fillRect(px, this.sy(y) - 3, 1, 6);
+      }
+      c.font = "bold 20px monospace"; c.textAlign = "center";
+      for (let x = 10; x < 100; x += 10) {
+        const n = String(50 - Math.abs(50 - x));
+        c.fillText(n, this.sx(x), this.sy(9)); c.fillText(n, this.sx(x), this.sy(FIELD_W - 7));
+      }
+      c.textAlign = "left";
+      // Sidelines.
+      const left = this.sx(-10), width = 120 * SX;
+      c.fillRect(left, top - 4, width, 4); c.fillRect(left, top + height, width, 4);
+      this.drawGoalPost(-10); this.drawGoalPost(110);
+    }
+
+    drawCrowd(from, to) {
+      const c = this.ctx, colors = ["#d8c3a5", "#6d8fc7", "#c76d62", "#d9d36a", "#8f9a93"];
+      const offset = Math.floor(this.camX * SX * 0.6);
+      for (let row = from + 3; row < to - 3; row += 8) {
+        for (let i = Math.floor(offset / 9) - 1; i < (offset + W) / 9 + 1; i++) {
+          const seed = Math.abs((i * 73 + Math.floor(row) * 31) % 101);
+          if (seed % 4 === 0) continue;
+          c.fillStyle = colors[seed % colors.length];
+          c.fillRect(i * 9 - offset, row, 4, 4);
+        }
       }
     }
-    drawPlayer(p,color,label) {
-      const c=this.ctx,x=Math.round(p.x),y=Math.round(p.y);
-      c.fillStyle="rgba(0,0,0,.25)";c.fillRect(x-8,y+8,18,5);
-      c.fillStyle="#17231b";c.fillRect(x-9,y-10,19,21);
-      c.fillStyle=color;c.fillRect(x-8,y-11,16,18);
-      c.fillStyle="#17231b";c.fillRect(x-5,y-16,10,7);
-      c.fillStyle="#fff";c.font="bold 8px monospace";c.textAlign="center";c.fillText(label,x,y+2);c.textAlign="left";
+
+    drawEndZone(x, color, label, angle) {
+      const c = this.ctx;
+      c.fillStyle = color; c.fillRect(this.sx(x), this.sy(0), 10 * SX, FIELD_W * SY);
+      c.save();
+      c.translate(this.sx(x + 5), this.sy(FIELD_W / 2)); c.rotate(angle);
+      c.fillStyle = "rgba(255,255,255,.75)"; c.font = "bold 44px monospace";
+      c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(label, 0, 0);
+      c.restore();
     }
-    drawBall(x,y) {
-      const c=this.ctx;c.fillStyle="#1b120c";c.fillRect(Math.round(x)-5,Math.round(y)-3,10,6);
-      c.fillStyle="#f0c18a";c.fillRect(Math.round(x)-3,Math.round(y)-1,6,2);
+
+    drawGoalPost(x) {
+      const c = this.ctx, px = Math.round(this.sx(x)), a = this.sy(FIELD_W / 2 - 3.1), b = this.sy(FIELD_W / 2 + 3.1);
+      c.fillStyle = "#f4d45d";
+      c.fillRect(px - 3, a, 6, b - a);
+      c.fillRect(px - 3, a - 34, 6, 34); c.fillRect(px - 3, b - 34, 6, 34);
     }
+
+    drawMarkers() {
+      const c = this.ctx, g = this.game;
+      if (g.state === "drive" || g.state === "final") return;
+      const line = (x, color) => { c.fillStyle = color; c.fillRect(Math.round(this.sx(x)) - 1, this.sy(0), 3, FIELD_W * SY); };
+      // Keep showing the old markers until the next formation lines up.
+      if (g.state === "ready" || g.state === "live") this.marks = { los: g.ballOn, first: g.firstDownAt };
+      if (!this.marks) return;
+      line(this.marks.los, "#58a6ff");
+      if (this.marks.first < 100) line(this.marks.first, "#ffd83d");
+    }
+
+    drawRoutes() {
+      const c = this.ctx, g = this.game;
+      c.save();
+      c.lineWidth = 2; c.setLineDash([5, 5]);
+      for (const r of g.receivers) {
+        if (!r.route) continue;
+        const pts = [[r.x, r.y], ...r.route.pts];
+        c.strokeStyle = r.assignment === "mesh" ? "rgba(255,216,61,.9)" : "rgba(255,255,255,.55)";
+        c.beginPath();
+        pts.forEach(([x, y], i) => i ? c.lineTo(this.sx(x), this.sy(y)) : c.moveTo(this.sx(x), this.sy(y)));
+        c.stroke();
+      }
+      // Run lane for the back.
+      if (g.play.type === "run") {
+        const gapY = FIELD_W / 2 - g.play.gap;
+        c.strokeStyle = "rgba(255,216,61,.9)"; c.lineWidth = 3;
+        c.beginPath(); c.moveTo(this.sx(g.ballOn - 4.6), this.sy(FIELD_W / 2 - 1.3));
+        c.lineTo(this.sx(g.ballOn), this.sy(gapY)); c.lineTo(this.sx(g.ballOn + 9), this.sy(gapY)); c.stroke();
+      }
+      c.restore();
+    }
+
+    drawReceiverTags() {
+      const c = this.ctx;
+      c.font = "bold 10px monospace"; c.textAlign = "center";
+      for (const r of this.game.receivers) {
+        c.fillStyle = "#0b120e"; c.fillRect(this.sx(r.x) - 20, this.sy(r.y) - 5, 11, 12);
+        c.fillStyle = "#b8ed75"; c.fillText(r.role === "RB" ? "R" : r.role, this.sx(r.x) - 14.5, this.sy(r.y) + 4);
+      }
+      c.textAlign = "left";
+    }
+
+    drawPlayer(p) {
+      const c = this.ctx, g = this.game, team = TEAMS[p.team];
+      const x = Math.round(this.sx(p.x)), y = Math.round(this.sy(p.y));
+      if (x < -20 || x > W + 20) return;
+      const speed = Math.hypot(p.vx, p.vy);
+      const running = g.state === "live" && speed > 0.8;
+      const stride = running ? (Math.floor(p.step * 1.4) % 2 ? 3 : -3) : 0;
+      const down = p === g.carrier && g.state === "over" && g.next?.type !== "pat";
+
+      if (p === g.controlled()) {
+        c.strokeStyle = "#ffe45c"; c.lineWidth = 2;
+        c.beginPath(); c.ellipse(x, y + 8, 13, 6, 0, 0, Math.PI * 2); c.stroke();
+      }
+      c.fillStyle = "rgba(0,0,0,.28)"; c.fillRect(x - 8, y + 7, 17, 4);
+      c.save();
+      c.translate(x, y);
+      if (down || p.diveTime > 0) { c.translate(0, 4); c.rotate(Math.PI / 2 * (p.team === "off" ? 1 : -1)); }
+      else if (p.stun > 0.3 && p.team === "def") c.rotate(0.6);
+      const px = (dx, dy, w, h, color) => { c.fillStyle = color; c.fillRect(dx, dy, w, h); };
+      // Legs
+      px(-5 + stride, 4, 4, 7, "#17231b"); px(1 - stride, 4, 4, 7, "#17231b");
+      px(-5 + stride, 3, 4, 4, team.pants); px(1 - stride, 3, 4, 4, team.pants);
+      // Body
+      px(-8, -7, 16, 12, "#17231b"); px(-7, -6, 14, 10, team.jersey);
+      // Helmet, with the facemask pointing toward the opponent
+      const face = p.team === "off" ? 1 : -1;
+      px(-5, -15, 10, 9, "#17231b"); px(-4, -14, 8, 7, team.helmet);
+      px(face > 0 ? 3 : -6, -11, 3, 3, "#e8e8e8");
+      c.fillStyle = team.trim; c.font = "bold 8px monospace"; c.textAlign = "center";
+      c.fillText(String(p.num), 0, 2);
+      c.restore();
+      c.textAlign = "left";
+    }
+
+    drawBall() {
+      const c = this.ctx, b = this.game.ball;
+      const x = Math.round(this.sx(b.x)), ground = Math.round(this.sy(b.y));
+      const lift = b.state === "snap" ? -7 : b.z * 11;
+      const air = b.state === "air";
+      if (air) { c.fillStyle = "rgba(0,0,0,.35)"; c.beginPath(); c.ellipse(x, ground + 6, 6, 3, 0, 0, Math.PI * 2); c.fill(); }
+      const y = ground - Math.round(lift);
+      const s = air ? 1 + Math.min(0.7, b.z / 10) : 1;
+      c.fillStyle = "#1b120c"; c.fillRect(x - 6 * s, y - 4 * s, 12 * s, 8 * s);
+      c.fillStyle = "#9a5a2e"; c.fillRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s);
+      c.fillStyle = "#fff"; c.fillRect(x - 2 * s, y - 1, 4 * s, 2);
+    }
+
+    drawTarget(x, y) {
+      const c = this.ctx;
+      c.strokeStyle = "#fff"; c.lineWidth = 2;
+      c.beginPath(); c.ellipse(this.sx(x), this.sy(y) + 6, 11, 6, 0, 0, Math.PI * 2); c.stroke();
+    }
+
     drawAim() {
-      const c=this.ctx,g=this.game;c.strokeStyle="rgba(255,255,255,.65)";c.setLineDash([5,5]);c.beginPath();c.moveTo(g.qb.x,g.qb.y);c.lineTo(g.mouse.x,g.mouse.y);c.stroke();c.setLineDash([]);
-      c.fillStyle="#fff";c.fillRect(g.mouse.x-3,g.mouse.y-3,6,6);
+      const c = this.ctx, g = this.game, a = g.aim, q = g.qb;
+      const len = Math.hypot(a.x - q.x, a.y - q.y);
+      const peak = Math.max(0.5, Math.min(7, 0.3 + len * 0.13));
+      c.fillStyle = "#fff";
+      for (let u = 0.05; u < 1; u += 0.05) {
+        const z = 2 * (1 - u) + u + 4 * peak * u * (1 - u);
+        const x = q.x + (a.x - q.x) * u, y = q.y + (a.y - q.y) * u;
+        c.fillRect(this.sx(x) - 2, this.sy(y) - z * 11 - 2, 4, 4);
+      }
+      this.drawTarget(a.x, a.y);
+    }
+
+    panel(x, y, w, h) {
+      const c = this.ctx;
+      c.fillStyle = "rgba(5,12,8,.84)"; c.fillRect(x, y, w, h);
+      c.strokeStyle = "#b8ed75"; c.lineWidth = 2; c.strokeRect(x, y, w, h);
+    }
+
+    text(str, x, y, size = 13, color = "#f3f5e9") {
+      const c = this.ctx;
+      c.font = `bold ${size}px monospace`; c.fillStyle = color; c.textAlign = "center";
+      c.fillText(str, x, y); c.textAlign = "left";
+    }
+
+    drawOverlay() {
+      const g = this.game, mid = W / 2, green = "#b8ed75";
+      if (g.state === "ready") {
+        const label = g.conversion ? "TWO-POINT TRY" : `${g.getDownText()}  •  ${g.getYardText()}`;
+        this.panel(mid - 185, 6, 370, 50);
+        this.text(`${g.play.name} (${g.play.type.toUpperCase()})`, mid, 28, 17, green);
+        this.text(label, mid, 46, 12);
+      } else if (g.state === "over") {
+        this.panel(mid - 200, 60, 400, 76);
+        this.text(g.result.title, mid, 92, 24, green);
+        this.text(g.result.detail, mid, 118, 13);
+      } else if (g.state === "pat") {
+        this.panel(mid - 200, 190, 400, 110);
+        this.text("TOUCHDOWN!", mid, 225, 24, green);
+        this.text("K: kick the extra point (+1)", mid, 258);
+        this.text("E: go for two (+2)", mid, 280);
+      } else if (g.state === "kick") this.drawKick();
+      else if (g.state === "drive") {
+        const d = g.drive;
+        this.panel(mid - 230, 155, 460, 210);
+        if (d.intro) this.text(d.intro, mid, 182, 13, "#ffd83d");
+        this.text("AWAY POSSESSION", mid, 212, 14);
+        this.text(d.title + (d.points ? `  +${d.points}` : ""), mid, 252, 26, d.points ? "#ff8a7d" : green);
+        this.text(`Started at their ${d.start}  •  ${d.used}s off the clock`, mid, 284, 12);
+        this.text(`HOME ${g.score}  —  ${g.awayScore} AWAY`, mid, 314, 16);
+        this.text("Press E to take the field", mid, 345, 13, green);
+      } else if (g.state === "final") {
+        const s = g.stats;
+        this.panel(mid - 230, 150, 460, 220);
+        this.text("FINAL", mid, 185, 16);
+        this.text(g.message.toUpperCase(), mid, 222, 28, green);
+        this.text(`HOME ${g.score}  —  ${g.awayScore} AWAY`, mid, 258, 18);
+        this.text(`Passing: ${s.completions}/${s.attempts}, ${s.passYards} yds`, mid, 292, 13);
+        this.text(`Rushing: ${s.rushYards} yds`, mid, 314, 13);
+        this.text("Press E for a new game", mid, 345, 13, green);
+      }
+    }
+
+    drawKick() {
+      const c = this.ctx, k = this.game.kick, mid = W / 2;
+      this.panel(mid - 230, 90, 460, 350);
+      this.text(k.type === "pat" ? "EXTRA POINT" : `${k.distance}-YARD FIELD GOAL`, mid, 125, 20, "#b8ed75");
+      // Uprights
+      c.fillStyle = "#f4d45d";
+      c.fillRect(mid - 75, 150, 6, 100); c.fillRect(mid + 69, 150, 6, 100);
+      c.fillRect(mid - 75, 244, 150, 6); c.fillRect(mid - 3, 250, 6, 55);
+      // Accuracy meter
+      const barX = mid - 160, barW = 320, barY = 362;
+      c.fillStyle = "#8d332e"; c.fillRect(barX, barY, barW, 22);
+      c.fillStyle = "#4fa35c"; c.fillRect(mid - k.window * barW / 2, barY, k.window * barW, 22);
+      c.fillStyle = "#fff"; c.fillRect(mid + k.needle * barW / 2 - 3, barY - 7, 6, 36);
+      // Ball flight: where the needle stopped decides where the ball goes.
+      const u = k.struck ? Math.min(1, k.flight / 0.8) : 0;
+      const endX = mid + Math.max(-190, Math.min(190, k.needle / k.window * 62));
+      const bx = mid + (endX - mid) * u, by = 330 - 135 * u, size = 16 - 8 * u;
+      c.fillStyle = "#9a5a2e"; c.fillRect(bx - size / 2, by - size / 3, size, size * 0.66);
+      if (k.struck && u >= 1) this.text(k.good ? "IT'S GOOD!" : "NO GOOD", mid, 420, 20, k.good ? "#b8ed75" : "#ff8a7d");
+      else this.text(k.struck ? "..." : "Press E to kick", mid, 420, 13);
     }
   }
-  window.GameRenderer=GameRenderer;
+  window.GameRenderer = GameRenderer;
 })();

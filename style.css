@@ -13,7 +13,7 @@ h1 { font:clamp(20px,3vw,30px) 'Press Start 2P',monospace; margin:0; letter-spac
 .team-label { color:var(--muted); font-size:9px; font-weight:800; letter-spacing:.15em; }
 .game-panel { display:grid; grid-template-columns:minmax(0,1fr) 245px; gap:16px; align-items:stretch; }
 .field-wrap { min-width:0; background:#0b120e; border:3px solid #617456; padding:8px; box-shadow:7px 7px 0 #080d0a; }
-canvas { display:block; width:100%; height:auto; image-rendering:pixelated; cursor:crosshair; background:#286b3d; }
+canvas { display:block; width:100%; height:auto; image-rendering:pixelated; cursor:crosshair; background:#286b3d; touch-action:none; user-select:none; }
 .field-hint { color:#b8c8b8; font-size:10px; text-align:center; padding:9px 2px 2px; letter-spacing:.05em; }
 .sidebar { display:flex; flex-direction:column; gap:14px; }
 .drive-card,.controls { background:var(--panel); border:2px solid #52634e; padding:17px; box-shadow:5px 5px 0 #080d0a; }
@@ -29,6 +29,7 @@ kbd { display:inline-block; background:#0b120e; border:1px solid #63745d; paddin
 button { width:100%; margin-top:13px; border:0; background:var(--lime); color:#142014; padding:13px 8px; font:11px 'Press Start 2P',monospace; cursor:pointer; box-shadow:4px 4px 0 #789b4d; }
 button:hover { transform:translate(-1px,-1px); box-shadow:5px 5px 0 #789b4d; }
 button:active { transform:translate(2px,2px); box-shadow:2px 2px 0 #789b4d; }
+button:disabled { opacity:.35; cursor:default; transform:none; box-shadow:4px 4px 0 #789b4d; }
 footer { color:#829286; font-size:10px; text-align:center; margin:22px 0; }
 @media (max-width:850px) { .game-panel{grid-template-columns:1fr}.sidebar{display:grid;grid-template-columns:1fr 1fr}.topbar{align-items:flex-start}.scoreboard{gap:12px;padding:10px}.scoreboard strong{font-size:17px} }
 @media (max-width:560px) { .sidebar{grid-template-columns:1fr}.topbar{flex-direction:column}.scoreboard{width:100%;justify-content:space-around}.field-hint{font-size:8px} }

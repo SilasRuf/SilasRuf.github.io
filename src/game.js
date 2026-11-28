@@ -1,166 +1,980 @@
 // Game state and gameplay rules. Rendering is kept in render.js.
+// All positions are in YARDS: x = 0 is your goal line, x = 100 is theirs,
+// y runs from one sideline (0) to the other (53.3).
 (() => {
-  const W = 960, H = 540;
+  const FIELD_W = 53.3, MID = FIELD_W / 2;
+  const QUARTER_SECONDS = 120;
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
-  const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const rand = (min, max) => min + Math.random() * (max - min);
+
+  // Gameplay tuning. Change these first when adjusting difficulty.
+  const TUNING = {
+    ballSpeed: 24,          // yards per second through the air
+    maxThrow: 55,           // yards
+    snapGuard: 0.25,        // seconds before a new formation accepts a snap
+    autoAdvance: 2.4,       // seconds the play result stays on screen
+    runoff: 14,             // clock burned between plays after an in-bounds tackle
+    tackleRadius: 1.0,
+    carrierSpeed: 0.88,     // ball carriers run a bit slower than open runners
+    pursuitSpeed: 1.04,     // defenders get a burst when chasing
+    jukeMiss: 0.72          // chance a defender whiffs on a juking carrier
+  };
+
+  // speed = top speed (yd/s), accel = how quickly a player can change direction.
+  const ATTRS = {
+    QB: { speed: 6.2, accel: 30 }, RB: { speed: 7.5, accel: 32 }, WR: { speed: 7.7, accel: 30 },
+    TE: { speed: 6.7, accel: 24 }, OL: { speed: 4.8, accel: 20 }, DL: { speed: 5.3, accel: 20 },
+    LB: { speed: 6.4, accel: 22 }, CB: { speed: 7.3, accel: 23 }, S:  { speed: 7.2, accel: 22 }
+  };
+
+  // Route points are [yards downfield, yards toward the nearest sideline]
+  // measured from where the player lines up. A negative second value breaks inside.
+  const ROUTES = {
+    go:     { pts: [[40, 0]] },
+    seam:   { pts: [[6, -1], [40, -1]] },
+    slant:  { pts: [[3, 0], [12, -9]] },
+    out:    { pts: [[8, 0], [8.5, 8]] },
+    in:     { pts: [[10, 0], [10.5, -14]] },
+    curl:   { pts: [[10, 0], [8, -1.5]], sit: true },
+    post:   { pts: [[11, 0], [26, -11]] },
+    corner: { pts: [[10, 0], [22, 9]] },
+    drag:   { pts: [[2, 0], [5, -22]] },
+    flat:   { pts: [[1, 4], [4, 13]] },
+    swing:  { pts: [[-1, 6], [3, 12]] },
+    check:  { pts: [[4, 2]], sit: true }
+  };
+
+  const PLAYS = [
+    { name: "SLANTS",      type: "pass", X: "slant", Z: "slant", H: "out",    Y: "curl", RB: "swing" },
+    { name: "VERTICALS",   type: "pass", X: "go",    Z: "go",    H: "seam",   Y: "seam", RB: "check" },
+    { name: "SMASH",       type: "pass", X: "curl",  Z: "curl",  H: "corner", Y: "out",  RB: "check" },
+    { name: "MESH",        type: "pass", X: "post",  Z: "in",    H: "drag",   Y: "drag", RB: "flat"  },
+    { name: "HB DIVE",     type: "run",  X: "block", Z: "block", H: "block",  Y: "block", RB: "mesh", gap: 0 },
+    { name: "HB SWEEP",    type: "run",  X: "block", Z: "block", H: "block",  Y: "block", RB: "mesh", gap: 9 }
+  ];
+
+  function makePlayer(team, pos, num, x, y, extra = {}) {
+    return {
+      team, pos, num, x, y, vx: 0, vy: 0, ...ATTRS[pos],
+      stun: 0, react: 0, engaged: null, engageTime: 0, immune: 0, step: 0, ...extra
+    };
+  }
+
+  // Accelerate a player toward a desired velocity, then move them.
+  function drive(p, dvx, dvy, dt) {
+    const ax = dvx - p.vx, ay = dvy - p.vy, d = Math.hypot(ax, ay);
+    const maxStep = p.accel * dt;
+    if (d > maxStep) { p.vx += ax / d * maxStep; p.vy += ay / d * maxStep; }
+    else { p.vx = dvx; p.vy = dvy; }
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.step += Math.hypot(p.vx, p.vy) * dt;
+  }
+
+  // Head toward a point. With `arrive`, slow down and stop on it.
+  function seek(p, tx, ty, dt, speed = p.speed, arrive = true) {
+    const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy);
+    if (d < 0.05) return drive(p, 0, 0, dt);
+    const s = arrive ? Math.min(speed, d * 4) : speed;
+    drive(p, dx / d * s, dy / d * s, dt);
+  }
+
+  // Seconds until a chaser moving at `speed` could meet a runner (capped).
+  function interceptTime(chaser, runner, speed) {
+    for (let t = 0.1; t < 2.5; t += 0.1)
+      if (Math.hypot(runner.x + runner.vx * t - chaser.x, runner.y + runner.vy * t - chaser.y) <= speed * t) return t;
+    return clamp(dist(chaser, runner) / speed, 0, 1);
+  }
+
+  function runRoute(p, dt) {
+    const r = p.route;
+    if (!r) return drive(p, 0, 0, dt);
+    if (r.index < r.pts.length) {
+      const [tx, ty] = r.pts[r.index];
+      const last = r.index === r.pts.length - 1;
+      seek(p, tx, ty, dt, p.speed, last && r.sit);
+      if (Math.hypot(tx - p.x, ty - p.y) < (last ? 0.5 : 0.9)) {
+        const from = r.index === 0 ? r.start : r.pts[r.index - 1];
+        const len = Math.hypot(tx - from[0], ty - from[1]) || 1;
+        r.heading = [(tx - from[0]) / len, (ty - from[1]) / len];
+        r.index++;
+      }
+      return;
+    }
+    if (r.sit) return drive(p, 0, 0, dt);
+    // Keep running the final direction, bending upfield at the sideline.
+    let [hx, hy] = r.heading;
+    if ((p.y < 2.5 && hy < 0) || (p.y > FIELD_W - 2.5 && hy > 0)) { hy = 0; hx = 1; r.heading = [hx, hy]; }
+    if (p.x > 107) return drive(p, 0, 0, dt);
+    drive(p, hx * p.speed, hy * p.speed, dt);
+  }
 
   class FootballGame {
     constructor() {
       this.keys = new Set();
-      this.mouse = {x:700,y:260};
+      this.newGame();
+    }
+
+    newGame() {
       this.score = 0;
+      this.awayScore = 0;
       this.quarter = 1;
-      this.clock = 120;
+      this.clock = QUARTER_SECONDS;
+      this.clockFraction = 0;
       this.down = 1;
-      this.toGo = 10;
-      this.ballSpot = 25;
-      this.message = "Ready for the snap.";
-      this.playState = "ready";
-      this.playTime = 0;
-      this.lastClockTick = 0;
-      this.resetPlay();
+      this.ballOn = 25;
+      this.firstDownAt = 35;
+      this.conversion = false;
+      this.playIndex = 0;
+      this.stats = { passYards: 0, rushYards: 0, completions: 0, attempts: 0 };
+      this.lineUp(false);
     }
 
-    resetPlay() {
-      this.qb = {x:250,y:270,r:12,speed:190};
-      this.ball = {x:this.qb.x+10,y:this.qb.y,vx:0,vy:0,active:false,owner:"qb",target:null,life:0};
-      this.receivers = [
-        {x:420,y:155,route:"go",phase:0,baseY:155,r:10,number:1},
-        {x:420,y:385,route:"out",phase:0,baseY:385,r:10,number:2},
-        {x:365,y:270,route:"slant",phase:0,baseY:270,r:10,number:3}
-      ];
-      this.defenders = [
-        {x:560,y:145,r:11,speed:100,cover:0},
-        {x:590,y:270,r:11,speed:105,cover:1},
-        {x:555,y:390,r:11,speed:100,cover:2},
-        {x:690,y:230,r:11,speed:92,cover:1}
-      ];
-      this.playState = "ready";
-      this.playTime = 0;
-      this.message = "Move, aim, and click to pass.";
+    // ---------- Formation ----------
+    lineUp(applyRunoff = true) {
+      if (applyRunoff && this.runningClock && !this.conversion) {
+        this.tickClock(TUNING.runoff);
+        if (this.checkPeriodEnd()) return;
+      }
+      this.runningClock = false;
+      this.playIndex = Math.floor(Math.random() * PLAYS.length);
+      this.coverage = Math.random() < 0.55 ? "man" : "zone";
+      this.blitz = Math.random() < 0.14;
+      this.buildFormation();
+      this.state = "ready";
+      this.stateTime = 0;
+      this.message = this.down === 4 && !this.conversion
+        ? "4th down. Go for it, punt, or kick."
+        : "Press E to snap the ball.";
     }
 
-    keyDown(key) { this.keys.add(key.toLowerCase()); }
+    buildFormation() {
+      const los = this.ballOn, C = MID, play = PLAYS[this.playIndex];
+      const cap = x => Math.min(x, 109);
+      const ol = [-4, -2, 0, 2, 4].map((dy, i) =>
+        makePlayer("off", "OL", [74, 66, 55, 67, 72][i], los - 0.7, C + dy));
+      this.qb = makePlayer("off", "QB", 12, los - 5, C);
+      const rb = makePlayer("off", "RB", 22, los - 5.2, C - 2.8, { role: "RB" });
+      const te = makePlayer("off", "TE", 87, los - 0.8, C + 6.2, { role: "Y" });
+      const x = makePlayer("off", "WR", 11, los - 0.7, 6, { role: "X" });
+      const z = makePlayer("off", "WR", 81, los - 0.7, FIELD_W - 6, { role: "Z" });
+      const h = makePlayer("off", "WR", 13, los - 1.5, 14.5, { role: "H" });
+      this.receivers = [x, h, te, z, rb];
+      this.rb = rb;
+      this.offense = [...ol, this.qb, ...this.receivers];
+      for (const rec of this.receivers) this.assignRoute(rec, play);
+
+      // 4-2-5: four down linemen, two linebackers, five defensive backs.
+      const dl = [-5.4, -1.2, 1.4, 5.4].map((dy, i) =>
+        makePlayer("def", "DL", [91, 95, 97, 99][i], cap(los + 0.8), C + dy, { job: "rush" }));
+      const will = makePlayer("def", "LB", 52, cap(los + 4.8), C - 3.2);
+      const mike = makePlayer("def", "LB", 54, cap(los + 4.8), C + 3.6);
+      const cb1 = makePlayer("def", "CB", 21, cap(los + 5.5), x.y);
+      const cb2 = makePlayer("def", "CB", 24, cap(los + 5.5), z.y);
+      const nickel = makePlayer("def", "CB", 29, cap(los + 4.5), h.y + 0.5);
+      const ss = makePlayer("def", "S", 33, cap(los + 7.5), C + 10);
+      const fs = makePlayer("def", "S", 31, cap(los + 13), C - 1);
+      this.defense = [...dl, will, mike, cb1, cb2, nickel, ss, fs];
+
+      const man = (d, target) => { d.job = "man"; d.mark = target; d.cushion = rand(2.5, 5); };
+      const zone = (d, dx, y, deep = false) => { d.job = "zone"; d.zone = { x: cap(los + dx), y, deep }; };
+      if (this.coverage === "man") {
+        man(cb1, x); man(cb2, z); man(nickel, h); man(ss, te); man(will, rb);
+        zone(mike, 6, C + 1);
+        zone(fs, 15, C, true);
+      } else {
+        zone(cb1, 16, 8, true); zone(cb2, 16, FIELD_W - 8, true); zone(fs, 17, C, true);
+        zone(nickel, 6, 12); zone(ss, 6, FIELD_W - 13);
+        zone(will, 7, C - 5); zone(mike, 7, C + 5);
+      }
+      if (this.blitz) { mike.job = "rush"; }
+
+      this.players = [...this.offense, ...this.defense];
+      this.ball = { x: los, y: C, z: 0, state: "snap" };
+      this.carrier = null;
+      this.pass = null;
+      this.aim = null;
+      this.kick = null;
+    }
+
+    assignRoute(rec, play) {
+      const name = play[rec.role];
+      const side = rec.y < MID ? -1 : 1;           // "outward" direction for this player
+      rec.assignment = name;
+      rec.route = null;
+      if (name === "block") return;
+      let pts;
+      if (name === "mesh") pts = [[this.ballOn - 4.6, MID - 1.3]];
+      else pts = ROUTES[name].pts.map(([dx, out]) =>
+        [Math.min(108, this.ballOn + dx), clamp(rec.y + out * side, 2, FIELD_W - 2)]);
+      rec.route = { pts, index: 0, start: [rec.x, rec.y], heading: [1, 0], sit: name === "mesh" || !!ROUTES[name]?.sit };
+    }
+
+    get play() { return PLAYS[this.playIndex]; }
+
+    // ---------- Input ----------
+    keyDown(key, repeat = false) {
+      key = key.toLowerCase();
+      this.keys.add(key);
+      if (repeat) return;
+      if (this.state === "ready") {
+        if (key === "e") this.snap();
+        else if (key === "q") this.changePlay();
+        else if (key === "p") this.punt();
+        else if (key === "k") this.startKick("fg");
+      } else if (this.state === "live") {
+        if (key === "f") this.handoff();
+        else if (key === " ") this.dive();
+        else if (key === "shift") this.juke();
+      } else if (this.state === "over") {
+        if (key === "e" && this.stateTime > TUNING.snapGuard) this.advance();
+      } else if (this.state === "pat") {
+        if (key === "k") this.startKick("pat");
+        else if (key === "e") this.goForTwo();
+      } else if (this.state === "kick") {
+        if (key === "e" || key === "k" || key === " ") this.strikeKick();
+      } else if (this.state === "drive") {
+        if (key === "e" && this.stateTime > 0.5) this.finishOpponentDrive();
+      } else if (this.state === "final") {
+        if (key === "e" && this.stateTime > 0.8) this.newGame();
+      }
+    }
     keyUp(key) { this.keys.delete(key.toLowerCase()); }
-    setMouse(x,y) { this.mouse.x=x; this.mouse.y=y; }
+    releaseKeys() { this.keys.clear(); }
 
-    startPlay() {
-      if (this.playState === "ready") {
-        this.playState = "live";
-        this.message = "Play is live!";
+    changePlay() {
+      if (this.state !== "ready") return;
+      this.playIndex = (this.playIndex + 1) % PLAYS.length;
+      this.buildFormation();
+      this.message = `Audible: ${this.play.name}.`;
+    }
+
+    // The ONLY way a scrimmage play begins.
+    snap() {
+      if (this.state !== "ready" || this.stateTime < TUNING.snapGuard) return;
+      this.state = "live";
+      this.stateTime = 0;
+      this.playTime = 0;
+      this.ball.state = "qb";
+      for (const d of this.defense) d.react = rand(0.1, 0.25);
+      if (this.play.type === "run") this.assignRunBlocks();
+      this.message = this.play.type === "run" ? "Press F to hand off!" : "Drag back and release to pass.";
+    }
+
+    // Run plays have set assignments so linemen climb to the linebackers.
+    assignRunBlocks() {
+      const [lt, lg, c, rg, rt] = this.offense;
+      const [de1, dt1, dt2, de2, will, mike, cb1, cb2, nickel, ss] = this.defense;
+      const [x, h, te, z] = this.receivers;
+      for (const [blocker, defender] of [[lt, de1], [lg, dt1], [rg, dt2], [rt, de2], [c, will],
+        [te, mike], [x, cb1], [z, cb2], [h, nickel]]) blocker.mark = defender;
+      // A tight end with nobody close enough would otherwise ignore his assignment.
+      if (dist(te, ss) < dist(te, mike)) te.mark = ss;
+    }
+
+    canThrow() {
+      return this.state === "live" && this.ball.state === "qb" && !this.carrier && this.qb.x <= this.ballOn + 0.3;
+    }
+
+    canHandoff() {
+      return this.canThrow() && dist(this.qb, this.rb) < 3.6 && this.rb.x < this.ballOn;
+    }
+
+    handoff() {
+      if (!this.canHandoff()) return;
+      this.aim = null;
+      this.giveBallTo(this.rb, "handoff");
+      // On run plays the back first presses toward the called gap.
+      if (this.play.type === "run") this.rb.burst = { y: clamp(MID - this.play.gap, 3, FIELD_W - 3), time: this.play.gap > 4 ? 0.9 : 0.35 };
+      this.message = "Handoff! W/S steer, SHIFT juke, SPACE dive.";
+    }
+
+    giveBallTo(player, how) {
+      this.carrier = player;
+      player.how = how;
+      player.jukeTime = 0; player.jukeCooldown = 0; player.diveTime = 0; player.slow = 0; player.grace = 0;
+      player.engaged = null; player.stun = 0;
+      this.ball.state = "carried";
+      // Handoffs fool the back seven for a moment longer than catches do.
+      for (const d of this.defense) {
+        const delay = how === "handoff" ? rand(0.4, 0.75) : rand(0.1, 0.32);
+        d.react = Math.max(d.react, d.pos === "DL" ? 0.1 : delay);
       }
     }
 
-    throwBall(x,y) {
-      if (this.playState === "ready") this.startPlay();
-      if (this.playState !== "live" || this.ball.owner !== "qb") return;
-      // Clicking near a receiver leads the throw toward that receiver.
-      let target = null;
-      for (const rec of this.receivers) if (Math.hypot(rec.x-x,rec.y-y)<34) target=rec;
-      const tx = target ? target.x + 45 : x;
-      const ty = target ? target.y : y;
-      const dx=tx-this.qb.x, dy=ty-this.qb.y, len=Math.max(1,Math.hypot(dx,dy));
-      this.ball = {x:this.qb.x+dx/len*17,y:this.qb.y+dy/len*17,vx:dx/len*470,vy:dy/len*470,active:true,owner:"air",target,life:0};
+    // The player the user is controlling right now.
+    controlled() {
+      if (this.state !== "live") return null;
+      if (this.carrier) return this.carrier;
+      return this.ball.state === "qb" ? this.qb : null;
+    }
+
+    juke() {
+      const p = this.carrier || (this.qb.x > this.ballOn ? this.qb : null);
+      if (!p || p.jukeCooldown > 0 || p.diveTime > 0) return;
+      let dir = 0;
+      if (this.keys.has("w") || this.keys.has("arrowup")) dir = -1;
+      if (this.keys.has("s") || this.keys.has("arrowdown")) dir = 1;
+      if (!dir) {
+        const near = this.nearest(this.defense, p);
+        dir = near.y > p.y ? -1 : 1;
+      }
+      p.jukeTime = 0.28; p.jukeCooldown = 1.1; p.jukeDir = dir;
+    }
+
+    dive() {
+      const p = this.controlled();
+      if (!p || p.diveTime > 0) return;
+      this.aim = null;
+      if (!this.carrier) this.giveBallTo(this.qb, "scramble");
+      p.diveTime = 0.32;
+    }
+
+    // Mouse / touch passing. Coordinates are yards.
+    // aim.mode "drag": slingshot. A short click throws to the clicked spot.
+    startAim() { if (this.canThrow()) this.aim = { mode: "drag", x: null, y: null }; }
+
+    dragAim(dx, dy) {                      // dx, dy = landing offset from the QB
+      if (!this.aim) return;
+      const len = Math.hypot(dx, dy), s = len > TUNING.maxThrow ? TUNING.maxThrow / len : 1;
+      this.aim.x = this.qb.x + dx * s;
+      this.aim.y = this.qb.y + dy * s;
+    }
+
+    releaseAim() {
+      const a = this.aim;
+      this.aim = null;
+      if (a && a.x !== null) this.throwBall(a.x, a.y, false);
+    }
+
+    cancelAim() { this.aim = null; }
+
+    clickThrow(x, y) {
+      this.aim = null;
+      this.throwBall(x, y, true);
+    }
+
+    // Where a receiver will be `time` seconds from now if they keep their route.
+    predict(rec, time) {
+      if (!rec.route) return { x: rec.x, y: rec.y };
+      const ghost = { ...rec, route: { ...rec.route, heading: [...rec.route.heading] } };
+      for (let t = 0; t < time; t += 1 / 60) runRoute(ghost, Math.min(1 / 60, time - t));
+      return { x: ghost.x, y: ghost.y };
+    }
+
+    throwBall(x, y, assist) {
+      if (!this.canThrow()) return;
+      const qb = this.qb;
+      const flightFor = (tx, ty) => 0.25 + Math.hypot(tx - qb.x, ty - qb.y) / TUNING.ballSpeed;
+      // Clicking near a receiver leads the throw to where they will be.
+      if (assist) {
+        const rec = this.receivers.find(r => r.route && Math.hypot(r.x - x, r.y - y) < 2.8);
+        if (rec) {
+          let spot = { x: rec.x, y: rec.y };
+          for (let i = 0; i < 3; i++) spot = this.predict(rec, flightFor(spot.x, spot.y));
+          x = spot.x; y = spot.y;
+        }
+      }
+      let dx = x - qb.x, dy = y - qb.y;
+      let len = Math.hypot(dx, dy);
+      if (len < 2) return;
+      if (len > TUNING.maxThrow) { dx *= TUNING.maxThrow / len; dy *= TUNING.maxThrow / len; len = TUNING.maxThrow; }
+      // Longer, rushed, or on-the-run throws are less accurate.
+      const pressured = this.defense.some(d => !d.engaged && dist(d, qb) < 2.5);
+      const moving = Math.hypot(qb.vx, qb.vy) > 2;
+      const error = 0.1 + len * 0.022 + (pressured ? 0.9 : 0) + (moving ? 0.4 : 0);
+      const angle = rand(0, Math.PI * 2), miss = rand(0, error);
+      const tx = qb.x + dx + Math.cos(angle) * miss, ty = qb.y + dy + Math.sin(angle) * miss;
+      const time = flightFor(tx, ty);
+      this.pass = { sx: qb.x, sy: qb.y, tx, ty, time, t: 0, peak: clamp(0.3 + len * 0.13, 0.5, 7), tipped: new Set(), hawks: [] };
+      this.ball.state = "air";
+      this.stats.attempts++;
+
+      // Up to two receivers who can reach the spot go get the ball.
+      this.pass.hawks = this.receivers
+        .map(r => ({ r, gap: Math.hypot(this.predict(r, time).x - tx, this.predict(r, time).y - ty) }))
+        .filter(o => Math.hypot(o.r.x - tx, o.r.y - ty) <= o.r.speed * time + 1.5 && o.gap < 9)
+        .sort((a, b) => a.gap - b.gap).slice(0, 2).map(o => o.r);
+      for (const d of this.defense) d.ballReact = rand(0.28, 0.55) + (d.job === "man" ? 0.1 : 0);
       this.message = "Pass in the air!";
     }
 
+    // ---------- Simulation ----------
     update(dt) {
-      if (this.playState !== "live") return;
+      this.stateTime += dt;
+      if (this.state === "over" && this.stateTime >= TUNING.autoAdvance) return this.advance();
+      if (this.state === "kick") return this.updateKick(dt);
+      if (this.state !== "live") return;
+
       this.playTime += dt;
-      if (this.playTime-this.lastClockTick>=1) {
-        this.clock=Math.max(0,this.clock-1);
-        this.lastClockTick=this.playTime;
+      if (!this.conversion) {
+        this.clockFraction += dt;
+        while (this.clockFraction >= 1) { this.clockFraction -= 1; this.clock = Math.max(0, this.clock - 1); }
       }
-      if (this.ball.owner==="qb") {
-        let dx=0,dy=0;
-        if(this.keys.has("a")||this.keys.has("arrowleft")) dx--;
-        if(this.keys.has("d")||this.keys.has("arrowright")) dx++;
-        if(this.keys.has("w")||this.keys.has("arrowup")) dy--;
-        if(this.keys.has("s")||this.keys.has("arrowdown")) dy++;
-        const l=Math.hypot(dx,dy)||1;
-        this.qb.x=clamp(this.qb.x+dx/l*this.qb.speed*dt,55,900);
-        this.qb.y=clamp(this.qb.y+dy/l*this.qb.speed*dt,70,470);
-        this.ball.x=this.qb.x+10; this.ball.y=this.qb.y;
-        for(const rec of this.receivers) this.moveReceiver(rec,dt);
+      for (const p of this.players) {
+        p.stun = Math.max(0, p.stun - dt);
+        p.react = Math.max(0, p.react - dt);
+        p.immune = Math.max(0, p.immune - dt);
       }
 
-      if(this.ball.owner==="air") {
-        this.ball.x+=this.ball.vx*dt; this.ball.y+=this.ball.vy*dt; this.ball.life+=dt;
-        // Catch if a receiver reaches the ball.
-        for(const rec of this.receivers) {
-          if(dist(this.ball,rec)<19) { this.ball.owner="receiver"; this.ball.carrier=rec; this.ball.active=false; this.message="COMPLETE! Keep running!"; break; }
-        }
-        // Interception if a defender reaches the ball.
-        if(this.ball.owner==="air") for(const def of this.defenders) {
-          if(dist(this.ball,def)<18) { this.ball.owner="dead"; this.message="INTERCEPTED!"; this.endPlay(false); break; }
-        }
-        if(this.ball.life>1.8 || this.ball.x<25 || this.ball.x>940 || this.ball.y<30 || this.ball.y>510) {
-          if(this.ball.owner==="air") { this.ball.owner="dead"; this.message="Incomplete pass."; this.endPlay(false); }
+      this.updateBlocking(dt);
+      this.updateOffense(dt);
+      this.updateDefense(dt);
+      this.separate();
+
+      if (this.ball.state === "qb") { this.ball.x = this.qb.x + 0.5; this.ball.y = this.qb.y; this.ball.z = 1; }
+      if (this.ball.state === "air") this.updatePass(dt);
+      if (this.state !== "live") return;
+      if (this.ball.state === "qb" && this.qb.x > this.ballOn + 0.3) {
+        this.giveBallTo(this.qb, "scramble"); this.aim = null;
+        this.message = "QB is running!";
+      }
+      if (this.carrier) {
+        this.ball.x = this.carrier.x + 0.4; this.ball.y = this.carrier.y; this.ball.z = 0.8;
+        this.checkCarrier();
+      } else if (this.ball.state === "qb") {
+        this.checkSack();
+      }
+    }
+
+    inputVector() {
+      const k = this.keys;
+      return {
+        x: (k.has("d") || k.has("arrowright") ? 1 : 0) - (k.has("a") || k.has("arrowleft") ? 1 : 0),
+        y: (k.has("s") || k.has("arrowdown") ? 1 : 0) - (k.has("w") || k.has("arrowup") ? 1 : 0)
+      };
+    }
+
+    updateOffense(dt) {
+      const input = this.inputVector();
+      // Quarterback in the pocket: full manual control.
+      if (this.carrier !== this.qb) {
+        if (this.ball.state === "qb") {
+          const l = Math.hypot(input.x, input.y) || 1;
+          drive(this.qb, input.x / l * this.qb.speed, input.y / l * this.qb.speed, dt);
+          this.qb.x = Math.max(-9, this.qb.x);
+          this.qb.y = clamp(this.qb.y, 1, FIELD_W - 1);
+        } else drive(this.qb, 0, 0, dt);
+      }
+      if (this.carrier) this.moveCarrier(this.carrier, input, dt);
+
+      for (const p of this.offense) {
+        if (p === this.qb || p === this.carrier || p.blocking) continue;
+        if (this.ball.state === "air" && this.pass.hawks.includes(p)) {
+          const left = Math.max(0.05, this.pass.time - this.pass.t);
+          const need = Math.hypot(this.pass.tx - p.x, this.pass.ty - p.y) / left;
+          // Stay on route early, then break to the ball.
+          if (this.pass.t < 0.15 && p.route) runRoute(p, dt);
+          else seek(p, this.pass.tx, this.pass.ty, dt, clamp(need * 1.08, 1.5, p.speed * 1.05), false);
+        } else if (p.route) runRoute(p, dt);
+        else drive(p, 0, 0, dt);
+      }
+    }
+
+    moveCarrier(p, input, dt) {
+      p.jukeTime = Math.max(0, p.jukeTime - dt);
+      p.jukeCooldown = Math.max(0, p.jukeCooldown - dt);
+      p.slow = Math.max(0, p.slow - dt);
+      p.grace = Math.max(0, p.grace - dt);
+      const speed = p.speed * TUNING.carrierSpeed * (p.slow > 0 ? 0.6 : 1);
+      if (p.diveTime > 0) {
+        p.diveTime -= dt;
+        p.vx = p.speed * 1.3; p.vy *= 0.9;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        return;
+      }
+      // Ball carriers run forward on their own. Keys steer.
+      let vx = 1, vy = 0;
+      if (input.y) { vy = input.y * 0.78; vx = 0.64; }
+      if (input.x < 0) { vx = -0.55; vy = input.y * 0.7; }
+      if (input.x > 0) vx = input.y ? 0.75 : 1.04;
+      if (p.burst && p.burst.time > 0) {
+        p.burst.time -= dt;
+        if (!input.x && !input.y) {
+          vy = clamp((p.burst.y - p.y) / 2.5, -0.9, 0.9);
+          vx = Math.sqrt(1 - vy * vy);
         }
       }
-
-      if(this.ball.owner==="receiver") {
-        const carrier=this.ball.carrier;
-        const nearest=this.defenders.reduce((a,b)=>dist(a,carrier)<dist(b,carrier)?a:b);
-        const dx=nearest.x-carrier.x,dy=nearest.y-carrier.y,l=Math.hypot(dx,dy)||1;
-        // Carrier advances toward the right end zone, avoiding the nearest defender.
-        carrier.x=clamp(carrier.x+(115+dx/l*35)*dt,35,925);
-        carrier.y=clamp(carrier.y+(-dy/l*38)*dt,65,475);
-        this.ball.x=carrier.x; this.ball.y=carrier.y-5;
-        if(carrier.x>900) { this.score+=7; this.message="TOUCHDOWN! +7"; this.endPlay(true); }
+      if (p.jukeTime > 0) {
+        p.vx = speed * 0.55; p.vy = p.jukeDir * 10;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        p.step += speed * dt;
+        return;
       }
+      drive(p, vx * speed, vy * speed, dt);
+    }
 
-      if(this.ball.owner==="receiver" || this.ball.owner==="qb") {
-        const carrier=this.ball.owner==="qb"?this.qb:this.ball.carrier;
-        for(const def of this.defenders) {
-          const target=carrier;
-          const dx=target.x-def.x,dy=target.y-def.y,l=Math.hypot(dx,dy)||1;
-          def.x+=dx/l*def.speed*dt; def.y+=dy/l*def.speed*dt;
-          if(dist(def,target)<18) {
-            this.message="TACKLED! Play over.";
-            this.endPlay(false);
-            break;
+    // Blockers pick a defender, get in the way, and eventually get beaten.
+    updateBlocking(dt) {
+      const afterThrow = this.ball.state === "air";
+      const runner = this.carrier;
+      const claimed = new Set();
+      for (const o of this.offense) {
+        o.blocking = false;
+        if (o === this.qb || o === runner || o.stun > 0) continue;
+        const isLineman = o.pos === "OL";
+        const blocksNow = isLineman || o.assignment === "block" || (runner && o !== runner);
+        if (!blocksNow) continue;
+
+        let target = o.mark;
+        const valid = d => d && d.stun <= 0 && d.immune <= 0 && !claimed.has(d);
+        const range = this.play.type === "run" ? 11 : isLineman ? 8 : 7;
+        if (!valid(target) || dist(o, target) > range) {
+          const focus = runner || (isLineman ? this.qb : o);
+          const options = this.defense.filter(d => valid(d) && dist(o, d) < range &&
+            (!runner || d.x > runner.x - 2));
+          // Linemen take the closest threat to their gap; others the closest to the ball.
+          const score = d => isLineman && !runner
+            ? Math.abs(d.y - o.y) * 1.6 + dist(d, focus) + (d.job === "rush" ? 0 : 12)
+            : dist(o, d) + dist(d, focus) * 0.5;
+          target = options.sort((a, b) => score(a) - score(b))[0] || null;
+          o.mark = target;
+        }
+        // In pass protection, don't chase anyone who isn't coming.
+        const passPro = !runner && this.play.type === "pass" && isLineman;
+        if (passPro && target && target.job !== "rush") target = null;
+        if (!target) {
+          if (isLineman) {
+            o.blocking = true;
+            if (passPro) seek(o, this.ballOn - 2.2, o.y, dt);
+            else if (runner) seek(o, Math.max(o.x, Math.min(runner.x + 4, this.ballOn + 7)), o.y, dt);
+            else if (!afterThrow) seek(o, this.ballOn + 1.5, o.y, dt);
+            else drive(o, 0, 0, dt);
+          }
+          continue;
+        }
+        claimed.add(target);
+        o.blocking = true;
+        const focus = runner || this.qb;
+        const fx = focus.x - target.x, fy = focus.y - target.y, fl = Math.hypot(fx, fy) || 1;
+        // Stand between the defender and the ball.
+        seek(o, target.x + fx / fl * 0.8, target.y + fy / fl * 0.8, dt, o.speed, false);
+        if (dist(o, target) < 1.35) {
+          if (target.engaged !== o) {
+            target.engaged = o;
+            // How long this block holds, in seconds.
+            const running = runner && runner.how === "handoff";
+            const hold = o.pos === "OL"
+              ? (running ? rand(0.9, 2.4) : rand(1.4, 4.2))
+              : (running ? rand(0.5, 1.5) : rand(0.2, 0.8));
+            target.engageTime = hold;
           }
         }
       }
-      if(this.clock<=0) { this.message="End of quarter."; this.quarter=Math.min(4,this.quarter+1); this.clock=120; this.resetPlay(); }
-    }
-
-    moveReceiver(rec,dt) {
-      rec.phase+=dt;
-      if(rec.route==="go") { rec.x=Math.min(790,rec.x+100*dt); rec.y=rec.baseY+Math.sin(rec.phase*3)*8; }
-      if(rec.route==="out") { rec.x=Math.min(700,rec.x+90*dt); rec.y=rec.baseY+(rec.phase>1.1?-65:Math.sin(rec.phase*2)*5); }
-      if(rec.route==="slant") { rec.x=Math.min(650,rec.x+95*dt); rec.y=rec.baseY-rec.phase*24; }
-    }
-
-    endPlay(success) {
-      if(this.playState!=="live") return;
-      this.playState="over";
-      if(success) { this.down=1; this.toGo=10; this.ballSpot=25; }
-      else {
-        this.down++;
-        if(this.down>4) { this.down=1; this.toGo=10; this.ballSpot=25; this.message+=" Turnover on downs."; }
-        else this.toGo=Math.max(1,this.toGo-3);
+      for (const d of this.defense) {
+        const o = d.engaged;
+        if (!o) continue;
+        if (!o.blocking || o.mark !== d || dist(o, d) > 2) { d.engaged = null; continue; }
+        d.engageTime -= dt;
+        if (d.engageTime <= 0) {             // block shed
+          d.engaged = null; d.immune = 1.3; o.stun = 0.9; o.mark = null; o.vx = o.vy = 0;
+        }
       }
     }
 
-    nextPlay() {
-      if(this.playState==="over") {
-        this.ballSpot=Math.min(99,this.ballSpot+Math.max(2,11-this.toGo));
-        this.resetPlay();
-      } else if(this.playState==="ready") {
-        this.startPlay();
-      } else {
-        this.playState="over";
-        this.message="Play stopped.";
+    updateDefense(dt) {
+      const runner = this.carrier;
+      for (const d of this.defense) {
+        if (d.stun > 0) { d.vx *= 0.85; d.vy *= 0.85; continue; }
+        if (d.engaged) {
+          // Locked up: only slow progress toward the ball.
+          const f = runner || this.qb;
+          const dx = f.x - d.x, dy = f.y - d.y, l = Math.hypot(dx, dy) || 1;
+          // On handoffs the blockers win the push and drive defenders back.
+          const push = this.ball.state === "air" ? 0
+            : runner?.how === "handoff" ? -1.1
+            : (d.job === "rush" ? 0.65 : 0.3);
+          d.vx = dx / l * push; d.vy = dy / l * push;
+          // ...and wall them off from the running lane.
+          if (runner?.how === "handoff") {
+            const lane = MID - this.play.gap;
+            if (this.play.type === "run" && Math.abs(d.y - lane) < 4) d.vy += d.y >= lane ? 1.6 : -1.6;
+          }
+          d.x += d.vx * dt; d.y += d.vy * dt;
+          continue;
+        }
+        if (runner) {
+          if (d.react > 0) { this.assignmentMove(d, dt); continue; }
+          // Take an angle: aim where the runner is heading, not where they are.
+          const speed = d.speed * TUNING.pursuitSpeed;
+          const lead = interceptTime(d, runner, speed);
+          seek(d, runner.x + runner.vx * lead, clamp(runner.y + runner.vy * lead, 0, FIELD_W), dt, speed, false);
+          continue;
+        }
+        if (this.ball.state === "air") {
+          d.ballReact -= dt;
+          const p = this.pass, left = p.time - p.t;
+          const reach = Math.hypot(p.tx - d.x, p.ty - d.y);
+          if (d.ballReact <= 0 && reach < d.speed * (left + 0.5)) seek(d, p.tx, p.ty, dt, d.speed * 0.96, false);
+          else if (d.job === "rush") seek(d, this.qb.x, this.qb.y, dt, d.speed * 0.6);
+          else this.assignmentMove(d, dt);
+          continue;
+        }
+        this.assignmentMove(d, dt);
       }
     }
 
+    assignmentMove(d, dt) {
+      if (d.job === "rush") {
+        if (d.react > 0 && this.playTime < 0.3) return;
+        return seek(d, this.qb.x, this.qb.y, dt, d.speed, false);
+      }
+      // Come after the quarterback if he nears the line, retreats deep, or holds it too long.
+      const { qb } = this;
+      const chase = (qb.x > this.ballOn - 1.2 && this.playTime > 0.6) || qb.x < this.ballOn - 11 || this.playTime > 6;
+      if (this.ball.state === "qb" && chase)
+        return seek(d, qb.x, qb.y, dt, d.speed * TUNING.pursuitSpeed, false);
+      if (d.job === "man") {
+        const m = d.mark;
+        // Cushion closes as the play develops.
+        const cushion = Math.max(0.2, d.cushion - this.playTime * 1.2);
+        let tx = m.x + m.vx * 0.12 + cushion, ty = m.y + m.vy * 0.1;
+        if (m.x < this.ballOn - 2) tx = Math.max(this.ballOn + 4, tx);   // don't chase into the backfield
+        return seek(d, tx, ty, dt, d.speed, false);
+      }
+      const z = d.zone;
+      if (z.deep) {
+        const threats = this.receivers.filter(r => Math.abs(r.y - z.y) < 12);
+        const deepest = threats.sort((a, b) => b.x - a.x)[0];
+        const tx = Math.min(108, Math.max(z.x, deepest ? deepest.x + 3.5 : z.x));
+        const ty = deepest && deepest.x > z.x - 7 ? z.y * 0.35 + deepest.y * 0.65 : z.y;
+        return seek(d, tx, ty, dt);
+      }
+      const inZone = this.receivers
+        .filter(r => r.x > this.ballOn - 1 && Math.hypot(r.x - z.x, r.y - z.y) < 9)
+        .sort((a, b) => dist(d, a) - dist(d, b))[0];
+      if (inZone) return seek(d, inZone.x + 1, inZone.y * 0.8 + z.y * 0.2, dt);
+      return seek(d, z.x, z.y, dt, d.speed * 0.75);
+    }
+
+    // Keep bodies from stacking on top of each other.
+    separate() {
+      const ps = this.players, min = 0.95;
+      for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+        const a = ps[i], b = ps[j];
+        if (a === this.carrier || b === this.carrier) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+        if (d >= min || d === 0) continue;
+        const push = (min - d) / 2 / d;
+        a.x -= dx * push; a.y -= dy * push; b.x += dx * push; b.y += dy * push;
+      }
+    }
+
+    updatePass(dt) {
+      const p = this.pass;
+      p.t += dt;
+      const u = Math.min(1, p.t / p.time);
+      this.ball.x = p.sx + (p.tx - p.sx) * u;
+      this.ball.y = p.sy + (p.ty - p.sy) * u;
+      this.ball.z = 2 * (1 - u) + u + 4 * p.peak * u * (1 - u);
+      // Rushers can bat the ball down right out of the quarterback's hand.
+      if (p.t < 0.3) for (const d of this.defense) {
+        if (d.pos !== "DL" || p.tipped.has(d) || this.ball.z > 2.8 || dist(d, this.ball) > 1) continue;
+        p.tipped.add(d);
+        if (Math.random() < (d.engaged ? 0.04 : 0.18)) return this.incomplete("Batted down at the line!");
+      }
+      if (u >= 1) this.resolvePass();
+    }
+
+    nearest(list, point) {
+      return list.reduce((a, b) => dist(a, point) < dist(b, point) ? a : b);
+    }
+
+    resolvePass() {
+      const spot = { x: this.pass.tx, y: this.pass.ty };
+      if (spot.y < 0 || spot.y > FIELD_W || spot.x > 110 || spot.x < -10) return this.incomplete("Pass sails out of bounds.");
+      const rec = this.nearest(this.receivers, spot), def = this.nearest(this.defense, spot);
+      const rd = dist(rec, spot), dd = dist(def, spot);
+      const receiverThere = rd < 1.8, defenderThere = dd < 1.5 && def.stun <= 0;
+      const roll = Math.random();
+      if (receiverThere && !defenderThere) return roll < (rd < 1.1 ? 0.96 : 0.82) ? this.catchPass(rec) : this.incomplete("Dropped!");
+      if (receiverThere && defenderThere) {
+        const edge = dd - rd;                       // positive = receiver has position
+        const catchOdds = clamp(0.5 + edge * 0.35, 0.18, 0.82);
+        if (roll < catchOdds) return this.catchPass(rec);
+        if (roll > 1 - clamp(0.1 - edge * 0.14, 0.03, 0.22)) return this.intercept(def);
+        return this.incomplete("Broken up!");
+      }
+      if (defenderThere) return roll < (dd < 0.9 ? 0.6 : 0.3) ? this.intercept(def) : this.incomplete("Knocked away.");
+      return this.incomplete("Incomplete pass.");
+    }
+
+    catchPass(rec) {
+      // Both feet must be in bounds and inside the end line.
+      if (rec.y < 0 || rec.y > FIELD_W || rec.x > 110) return this.incomplete("Caught out of bounds.");
+      this.stats.completions++;
+      this.giveBallTo(rec, "catch");
+      rec.grace = 0.18;
+      this.message = "CAUGHT! W/S steer, SHIFT juke, SPACE dive.";
+    }
+
+    intercept(def) {
+      const spot = Math.round(def.x);
+      const oppStart = spot >= 100 ? 20 : clamp(100 - spot, 1, 99);
+      this.ball.state = "dead";
+      if (this.conversion) return this.finishConversion(false, "Intercepted on the conversion.");
+      this.finish("INTERCEPTED!", `${def.pos} #${def.num} picks it off.`, { type: "opp", start: oppStart });
+    }
+
+    incomplete(reason) {
+      this.ball.state = "dead";
+      if (this.conversion) return this.finishConversion(false, reason);
+      this.advanceDown(this.ballOn, "INCOMPLETE", reason, false);
+    }
+
+    checkCarrier() {
+      const c = this.carrier;
+      if (c.x >= 100) return this.touchdown();
+      if (c.y < 0 || c.y > FIELD_W) return this.downed("OUT OF BOUNDS", false);
+      if (c.diveTime !== 0 && c.diveTime <= 0) return this.downed("DIVES AHEAD", true);
+      if (c.grace > 0) return;                  // a beat to secure the catch
+      for (const d of this.defense) {
+        if (d.stun > 0) continue;
+        const reach = d.engaged ? 0.6 : TUNING.tackleRadius;
+        if (dist(d, c) > reach) continue;
+        if (c.diveTime > 0) return this.downed("TACKLED", true);
+        const miss = c.jukeTime > 0 ? TUNING.jukeMiss : d.engaged ? 0.75 : c === this.qb ? 0.05 : 0.13;
+        if (Math.random() < miss) {
+          d.stun = 0.95; d.engaged = null; c.slow = c.jukeTime > 0 ? 0 : 0.3;
+          this.message = c.jukeTime > 0 ? "Juked him!" : "Broke a tackle!";
+          continue;
+        }
+        return this.downed("TACKLED", true);
+      }
+    }
+
+    checkSack() {
+      for (const d of this.defense) {
+        if (d.stun > 0 || d.engaged || dist(d, this.qb) > TUNING.tackleRadius) continue;
+        if (Math.random() < 0.08) { d.stun = 0.9; this.message = "Escaped the rush!"; continue; }
+        this.carrier = this.qb; this.qb.how = "sack";
+        return this.downed("SACKED!", true);
+      }
+    }
+
+    downed(title, inBounds) {
+      const c = this.carrier;
+      if (c === this.qb && c.how !== "sack" && c.x < this.ballOn) { c.how = "sack"; title = "SACKED!"; }
+      if (this.conversion) return this.finishConversion(false, "Stopped short.");
+      if (c.x <= 0) {
+        this.awayScore += 2;
+        return this.finish("SAFETY", "Tackled in your own end zone. AWAY +2.", { type: "opp", start: 35 });
+      }
+      const spot = clamp(Math.round(c.x), 1, 99);
+      const gain = spot - this.ballOn;
+      if (c.how === "catch") this.stats.passYards += gain;
+      else if (c.how !== "sack") this.stats.rushYards += gain;
+      const detail = gain > 0 ? `Gain of ${gain}.` : gain < 0 ? `Loss of ${-gain}.` : "No gain.";
+      this.advanceDown(spot, title, detail, inBounds);
+    }
+
+    advanceDown(spot, title, detail, clockRuns) {
+      if (spot >= this.firstDownAt) {
+        this.down = 1; this.ballOn = spot; this.firstDownAt = Math.min(100, spot + 10);
+        return this.finish(title, `${detail} FIRST DOWN!`, { type: "play" }, clockRuns);
+      }
+      if (this.down >= 4) {
+        return this.finish("TURNOVER ON DOWNS", detail, { type: "opp", start: clamp(100 - spot, 1, 99) });
+      }
+      this.down++; this.ballOn = spot;
+      this.finish(title, detail, { type: "play" }, clockRuns);
+    }
+
+    touchdown() {
+      const c = this.carrier;
+      this.ball.state = "carried";
+      if (this.conversion) return this.finishConversion(true, "Two-point conversion is good!");
+      const gain = 100 - this.ballOn;
+      if (c.how === "catch") this.stats.passYards += gain; else this.stats.rushYards += gain;
+      this.score += 6;
+      this.finish("TOUCHDOWN!", `#${c.num} takes it in. +6`, { type: "pat" });
+    }
+
+    finish(title, detail, next, clockRuns = false) {
+      this.state = "over";
+      this.stateTime = 0;
+      this.aim = null;
+      this.result = { title, detail };
+      this.next = next;
+      this.runningClock = clockRuns;
+      this.message = `${title} ${detail}`;
+    }
+
+    advance() {
+      if (this.state !== "over") return;
+      const next = this.next;
+      if (next.type === "pat") {
+        this.state = "pat"; this.stateTime = 0;
+        this.message = "K for the extra point, E to go for two.";
+        return;
+      }
+      if (this.checkPeriodEnd()) return;
+      if (next.type === "opp") return this.startOpponentDrive(next.start);
+      this.lineUp(true);
+    }
+
+    // ---------- Conversions and kicks ----------
+    goForTwo() {
+      if (this.state !== "pat" || this.stateTime < TUNING.snapGuard) return;
+      this.conversion = true;
+      this.ballOn = 98; this.down = 1; this.firstDownAt = 100;
+      this.lineUp(false);
+      this.message = "Two-point try. Press E to snap.";
+    }
+
+    finishConversion(good, detail) {
+      this.conversion = false;
+      if (good) this.score += 2;
+      this.ball.state = "dead";
+      this.finish(good ? "+2!" : "NO GOOD", detail, { type: "opp", start: 25 });
+    }
+
+    fieldGoalDistance() { return 100 - this.ballOn + 17; }
+
+    canKick() {
+      const lateInHalf = (this.quarter === 2 || this.quarter === 4) && this.clock <= 15;
+      return !this.conversion && (this.down === 4 || lateInHalf) && this.fieldGoalDistance() <= 58;
+    }
+
+    startKick(type) {
+      if (type === "fg" && (this.state !== "ready" || !this.canKick())) return;
+      if (type === "pat" && (this.state !== "pat" || this.stateTime < TUNING.snapGuard)) return;
+      const distance = type === "pat" ? 33 : this.fieldGoalDistance();
+      // Longer kicks have a smaller sweet spot and a faster needle.
+      const window = clamp(0.78 - (distance - 20) * 0.015, 0.14, 0.8);
+      this.kick = { type, distance, window, speed: 2.4 + distance * 0.035, t: 0, needle: 0, struck: false, flight: 0 };
+      this.state = "kick"; this.stateTime = 0;
+      this.message = `${distance}-yard kick. Press E when the needle is in the green.`;
+    }
+
+    strikeKick() {
+      const k = this.kick;
+      if (!k || k.struck || this.stateTime < TUNING.snapGuard) return;
+      k.struck = true;
+      k.good = Math.abs(k.needle) <= k.window;
+      if (k.type === "fg") this.tickClock(4);
+    }
+
+    updateKick(dt) {
+      const k = this.kick;
+      if (!k.struck) { k.t += dt; k.needle = Math.sin(k.t * k.speed); return; }
+      k.flight += dt;
+      if (k.flight < 1.1) return;
+      this.ball.state = "dead";
+      if (k.type === "pat") {
+        if (k.good) this.score += 1;
+        return this.finish(k.good ? "EXTRA POINT +1" : "MISSED PAT", "Kicking off.", { type: "opp", start: 25 });
+      }
+      if (k.good) {
+        this.score += 3;
+        return this.finish("FIELD GOAL! +3", `Good from ${k.distance} yards.`, { type: "opp", start: 25 });
+      }
+      this.finish("NO GOOD", `Missed from ${k.distance} yards.`, { type: "opp", start: clamp(100 - this.ballOn + 7, 20, 99) });
+    }
+
+    punt() {
+      if (this.state !== "ready" || this.down !== 4 || this.conversion) return;
+      const yards = Math.round(rand(37, 50));
+      const landing = this.ballOn + yards;
+      this.tickClock(7);
+      this.finish("PUNT", landing >= 100 ? "Touchback." : `${yards} yards.`,
+        { type: "opp", start: landing >= 100 ? 20 : 100 - landing });
+    }
+
+    // ---------- Clock and the other team ----------
+    tickClock(seconds) {
+      this.clock -= seconds;
+      // Quarters 1 and 3 roll over; the end of a half is handled between plays.
+      while (this.clock <= 0 && (this.quarter === 1 || this.quarter === 3)) {
+        this.quarter++; this.clock += QUARTER_SECONDS;
+      }
+      this.clock = Math.max(0, this.clock);
+    }
+
+    // Returns true if it changed the game state.
+    checkPeriodEnd() {
+      if (this.clock > 0) return false;
+      if (this.quarter === 1 || this.quarter === 3) { this.quarter++; this.clock = QUARTER_SECONDS; return false; }
+      if (this.quarter === 2) {
+        this.quarter = 3; this.clock = QUARTER_SECONDS; this.runningClock = false;
+        this.startOpponentDrive(25, "HALFTIME. AWAY receives the kickoff.");
+        return true;
+      }
+      this.state = "final"; this.stateTime = 0;
+      this.message = this.score > this.awayScore ? "You win!" : this.score < this.awayScore ? "You lose." : "It's a tie.";
+      return true;
+    }
+
+    // You only play offense, so the away team's possession is simulated.
+    startOpponentDrive(start, intro = "") {
+      const seconds = Math.round(rand(22, 50));
+      const timeLeft = this.clock + (this.quarter === 1 || this.quarter === 3 ? QUARTER_SECONDS : 0);
+      const used = Math.min(seconds, timeLeft);
+      const timeFactor = used / seconds;           // short on time = fewer points
+      const tdOdds = (0.14 + start / 100 * 0.4) * timeFactor;
+      const fgOdds = 0.2 * timeFactor;
+      const roll = Math.random();
+      let title, points = 0, userStart = 25;
+      if (roll < tdOdds) { title = "TOUCHDOWN"; points = 7; }
+      else if (roll < tdOdds + fgOdds) { title = "FIELD GOAL"; points = 3; }
+      else if (used < seconds) { title = "TIME EXPIRES"; }
+      else if (roll > 0.9) { title = "TURNOVER"; userStart = Math.round(rand(30, 55)); }
+      else { title = "PUNT"; userStart = Math.round(rand(12, 35)); }
+      this.awayScore += points;
+      this.tickClock(used);
+      this.drive = { intro, title, points, start, used, userStart };
+      this.state = "drive"; this.stateTime = 0;
+      this.message = `AWAY drive: ${title}${points ? ` +${points}` : ""}.`;
+    }
+
+    finishOpponentDrive() {
+      if (this.state !== "drive") return;
+      const start = this.drive.userStart;
+      this.down = 1; this.ballOn = start; this.firstDownAt = Math.min(100, start + 10);
+      this.runningClock = false;
+      if (this.clock <= 0 && this.quarter === 2) {
+        // The half ran out during their drive, so AWAY still opens the 3rd quarter.
+        this.checkPeriodEnd();
+        return;
+      }
+      if (this.checkPeriodEnd()) return;
+      this.lineUp(false);
+    }
+
+    // ---------- HUD text ----------
     getDownText() {
-      const ord=["1ST","2ND","3RD","4TH"][Math.min(3,this.down-1)];
-      return `${ord} & ${this.toGo}`;
+      if (this.conversion || this.state === "pat") return "CONVERSION";
+      const ord = ["1ST", "2ND", "3RD", "4TH"][Math.min(3, this.down - 1)];
+      const toGo = this.firstDownAt >= 100 ? "GOAL" : this.firstDownAt - this.ballOn;
+      return `${ord} & ${toGo}`;
+    }
+
+    getYardText() {
+      if (this.ballOn === 50) return "MIDFIELD";
+      return this.ballOn < 50 ? `OWN ${this.ballOn}` : `OPP ${100 - this.ballOn}`;
+    }
+
+    getHint() {
+      switch (this.state) {
+        case "ready": {
+          let hint = "E: SNAP  •  Q: CHANGE PLAY";
+          if (this.down === 4 && !this.conversion) hint += "  •  P: PUNT";
+          if (this.canKick()) hint += `  •  K: ${this.fieldGoalDistance()}-YD FIELD GOAL`;
+          return hint;
+        }
+        case "live":
+          if (this.carrier) return "RUNNING:  W/S STEER  •  A SLOW  •  SHIFT JUKE  •  SPACE DIVE";
+          if (this.ball.state === "air") return "BALL IN THE AIR";
+          return `${this.canHandoff() ? "F: HAND OFF  •  " : ""}DRAG BACK & RELEASE (OR CLICK) TO PASS  •  WASD: MOVE`;
+        case "over": return "E: CONTINUE";
+        case "pat": return "K: EXTRA POINT  •  E: GO FOR TWO";
+        case "kick": return "E: KICK";
+        case "drive": return "E: TAKE THE FIELD";
+        default: return "E: NEW GAME";
+      }
     }
   }
+
   window.FootballGame = FootballGame;
-  window.GAME_WIDTH=W; window.GAME_HEIGHT=H;
+  window.FIELD_W = FIELD_W;
 })();

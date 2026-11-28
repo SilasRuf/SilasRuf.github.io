@@ -16,14 +16,14 @@
       <div class="scoreboard" aria-live="polite">
         <div><span class="team-label">HOME</span><strong id="score">0</strong></div>
         <div class="clock"><span id="quarter">Q1</span><strong id="clock">2:00</strong></div>
-        <div><span class="team-label">AWAY</span><strong>0</strong></div>
+        <div><span class="team-label">AWAY</span><strong id="away-score">0</strong></div>
       </div>
     </header>
 
     <section class="game-panel">
       <div class="field-wrap">
         <canvas id="game" width="960" height="540" aria-label="American football game field"></canvas>
-        <div class="field-hint" id="hint">MOVE: WASD / ARROWS &nbsp; • &nbsp; AIM: MOUSE &nbsp; • &nbsp; PASS: CLICK</div>
+        <div class="field-hint" id="hint">E: SNAP &nbsp; • &nbsp; Q: CHANGE PLAY</div>
       </div>
       <aside class="sidebar">
         <div class="drive-card">
@@ -34,12 +34,17 @@
         </div>
         <div class="controls">
           <p class="eyebrow">CONTROLS</p>
-          <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move quarterback</p>
-          <p><kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> Also move</p>
-          <p><kbd>Mouse</kbd> Aim your pass</p>
-          <p><kbd>Click</kbd> Throw toward cursor</p>
-          <p class="small">Click a receiver to lead a pass toward them. The ball can be intercepted.</p>
-          <button id="snap" type="button">NEW PLAY</button>
+          <p><kbd>E</kbd> Snap / continue</p>
+          <p><kbd>Q</kbd> Change play</p>
+          <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or <kbd>arrows</kbd> Move</p>
+          <p><kbd>Drag</kbd> Pull back, release to pass</p>
+          <p><kbd>Click</kbd> Pass to a spot or receiver</p>
+          <p><kbd>F</kbd> Hand off</p>
+          <p><kbd>Shift</kbd> Juke</p>
+          <p><kbd>Space</kbd> Dive</p>
+          <p><kbd>P</kbd> Punt &nbsp;<kbd>K</kbd> Kick</p>
+          <p class="small">Right-click or <kbd>Esc</kbd> cancels a throw. Once you cross the blue line, you can't pass.</p>
+          <button id="next" type="button" disabled>CONTINUE</button>
         </div>
       </aside>
     </section>
