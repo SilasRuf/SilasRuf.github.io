@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gridiron — Football Prototype</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">PIXEL FOOTBALL LAB</p>
+        <h1>GRIDIRON</h1>
+      </div>
+      <div class="scoreboard" aria-live="polite">
+        <div><span class="team-label">HOME</span><strong id="score">0</strong></div>
+        <div class="clock"><span id="quarter">Q1</span><strong id="clock">2:00</strong></div>
+        <div><span class="team-label">AWAY</span><strong>0</strong></div>
+      </div>
+    </header>
+
+    <section class="game-panel">
+      <div class="field-wrap">
+        <canvas id="game" width="960" height="540" aria-label="American football game field"></canvas>
+        <div class="field-hint" id="hint">MOVE: WASD / ARROWS &nbsp; • &nbsp; AIM: MOUSE &nbsp; • &nbsp; PASS: CLICK</div>
+      </div>
+      <aside class="sidebar">
+        <div class="drive-card">
+          <p class="eyebrow">CURRENT DRIVE</p>
+          <div class="down-line"><strong id="down">1ST &amp; 10</strong><span id="yard">OWN 25</span></div>
+          <div class="meter"><span id="progress"></span></div>
+          <p id="status">Ready for the snap.</p>
+        </div>
+        <div class="controls">
+          <p class="eyebrow">CONTROLS</p>
+          <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move quarterback</p>
+          <p><kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> Also move</p>
+          <p><kbd>Mouse</kbd> Aim your pass</p>
+          <p><kbd>Click</kbd> Throw toward cursor</p>
+          <p class="small">Click a receiver to lead a pass toward them. The ball can be intercepted.</p>
+          <button id="snap" type="button">NEW PLAY</button>
+        </div>
+      </aside>
+    </section>
+    <footer>Original prototype • No official team logos or game assets</footer>
+  </main>
+  <script src="src/game.js"></script>
+  <script src="src/render.js"></script>
+  <script src="src/main.js"></script>
+</body>
+</html>
