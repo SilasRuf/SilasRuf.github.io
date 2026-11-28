@@ -10,10 +10,10 @@ Open `index.html` in a modern browser. No build step or dependencies are require
 | --- | --- |
 | E | Snap the ball / continue |
 | Q | Change the play before the snap |
-| WASD or arrows | Move the quarterback; steer the ball carrier |
-| Drag and release | Pull back like a slingshot to pass |
-| Click | Pass to a spot (click a receiver to lead them) |
-| Right-click / Esc | Cancel a throw |
+| WASD or arrows | Move in the pocket; steer the ball carrier |
+| Mouse | Aim: shows where the ball will go |
+| Click | Throw (point at a receiver to lead him) |
+| V | Show or hide the pocket outline |
 | F | Hand off to the running back |
 | Shift | Juke |
 | Space | Dive |
@@ -23,13 +23,15 @@ Open `index.html` in a modern browser. No build step or dependencies are require
 ## What's in the game
 - 11-on-11: 11 personnel offense vs. a 4-2-5 defense
 - Four pass plays and two run plays; man and zone coverage; occasional blitz
-- Blocking with shed timers, pursuit, jukes, dives, broken tackles
+- Dynamic passing pocket: U-shaped protection, bull / speed / bend / swim rushes, stunts, double teams, blitz pickup
+- Automatic dropback, scramble drill, pursuit, jukes, dives, broken tackles
 - Incompletions, interceptions, sacks, safeties, turnover on downs
 - Punts, field goals, extra points, two-point tries
 - Four 2:00 quarters; the away team's possessions are simulated
 
 ## Where to change things
-- `src/game.js`: `TUNING`, `ATTRS` (player speed), `ROUTES`, `PLAYS`
+- `src/pocket.js`: `POCKET` (line-play tuning), `SET_POINTS` (pocket shape), `MOVES` (pass-rush moves)
+- `src/game.js`: `TUNING`, `ATTRS` (player speed), `ROUTES`, `PLAYS`, coverage
 - `src/render.js`: drawing and camera
 - `src/main.js`: input and HUD
 

@@ -14,17 +14,20 @@
     constructor(canvas, game) {
       this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.game = game;
       this.camX = 0;
+      this.showPocket = true;
     }
 
     // World (yards) <-> screen (pixels)
     sx(x) { return (x - this.camX) * SX; }
     sy(y) { return TOP + y * SY; }
     toWorld(px, py) { return { x: px / SX + this.camX, y: (py - TOP) / SY }; }
-    dragToYards(dx, dy) { const power = 3.2; return { x: dx * power / SX, y: dy * power / SY }; }
 
     updateCamera(dt) {
       const g = this.game;
-      const focus = g.state === "live" || g.state === "over" ? g.ball.x : g.ballOn;
+      let focus = g.state === "live" || g.state === "over" ? g.ball.x : g.ballOn;
+      // Hold the camera still on the pocket so aiming stays steady.
+      if (g.state === "live" && g.ball.state === "qb") focus = Math.min(g.ballOn, g.qb.x + 11);
+      else if (g.state === "live" && g.ball.state === "air") focus = Math.max(g.ball.x, g.ballOn);
       const lead = g.ball.state === "carried" && g.state === "live" ? 22 : 18;
       const target = Math.max(-12, Math.min(112 - VIEW, focus - lead));
       // Cut straight to a new formation, otherwise glide.
@@ -40,12 +43,17 @@
       this.drawMarkers();
       if (g.state === "ready") this.drawRoutes();
 
+      const inPocket = g.pocketActive() && g.ball.state === "qb";
+      if (inPocket && this.showPocket) this.drawPocket();
       const showBall = g.ball.state !== "dead";
       // Players lower on the screen are drawn in front.
       for (const p of [...g.players].sort((a, b) => a.y - b.y)) this.drawPlayer(p);
       if (g.state === "ready") this.drawReceiverTags();
+      if (g.pocketActive()) this.drawEngagements();
       if (showBall) this.drawBall();
-      if (g.aim && g.aim.x !== null) this.drawAim();
+      if (g.aim && g.canThrow()) this.drawAim();
+      if (g.state === "live") this.drawCallouts();
+      if (inPocket) this.drawPressure();
       if (g.pass && g.ball.state === "air") this.drawTarget(g.pass.tx, g.pass.ty);
       this.drawOverlay();
     }
@@ -162,7 +170,7 @@
       const x = Math.round(this.sx(p.x)), y = Math.round(this.sy(p.y));
       if (x < -20 || x > W + 20) return;
       const speed = Math.hypot(p.vx, p.vy);
-      const running = g.state === "live" && speed > 0.8;
+      const running = g.state === "live" && (speed > 0.8 || (g.pocketActive() && (p.engaged || p.mark?.engaged === p)));
       const stride = running ? (Math.floor(p.step * 1.4) % 2 ? 3 : -3) : 0;
       const down = p === g.carrier && g.state === "over" && g.next?.type !== "pat";
 
@@ -182,7 +190,15 @@
       // Body
       px(-8, -7, 16, 12, "#17231b"); px(-7, -6, 14, 10, team.jersey);
       // Helmet, with the facemask pointing toward the opponent
-      const face = p.team === "off" ? 1 : -1;
+      let face = p.team === "off" ? 1 : -1;
+      const partner = g.pocketActive() ? (p.team === "def" ? p.engaged : (p.mark?.engaged === p ? p.mark : null)) : null;
+      if (partner) {
+        face = partner.x >= p.x ? 1 : -1;
+        // Arms reaching into the block.
+        const ax = partner.x - p.x, ay = partner.y - p.y, al = Math.hypot(ax, ay) || 1;
+        c.strokeStyle = "#e8c39e"; c.lineWidth = 3;
+        c.beginPath(); c.moveTo(0, -2); c.lineTo(ax / al * 11, -2 + ay / al * 8); c.stroke();
+      }
       px(-5, -15, 10, 9, "#17231b"); px(-4, -14, 8, 7, team.helmet);
       px(face > 0 ? 3 : -6, -11, 3, 3, "#e8e8e8");
       c.fillStyle = team.trim; c.font = "bold 8px monospace"; c.textAlign = "center";
@@ -211,16 +227,82 @@
     }
 
     drawAim() {
-      const c = this.ctx, g = this.game, a = g.aim, q = g.qb;
-      const len = Math.hypot(a.x - q.x, a.y - q.y);
-      const peak = Math.max(0.5, Math.min(7, 0.3 + len * 0.13));
-      c.fillStyle = "#fff";
+      const c = this.ctx, g = this.game, q = g.qb;
+      const a = g.previewThrow(g.aim.x, g.aim.y);
+      if (a.length < 2) return;
+      const peak = Math.max(0.5, Math.min(7, 0.3 + a.length * 0.13));
+      c.fillStyle = "rgba(255,255,255,.9)";
       for (let u = 0.05; u < 1; u += 0.05) {
         const z = 2 * (1 - u) + u + 4 * peak * u * (1 - u);
         const x = q.x + (a.x - q.x) * u, y = q.y + (a.y - q.y) * u;
         c.fillRect(this.sx(x) - 2, this.sy(y) - z * 11 - 2, 4, 4);
       }
       this.drawTarget(a.x, a.y);
+      // Mark the receiver being led, and where the mouse is.
+      if (a.receiver) {
+        c.strokeStyle = "#b8ed75"; c.lineWidth = 2;
+        c.strokeRect(this.sx(a.receiver.x) - 13, this.sy(a.receiver.y) - 19, 26, 33);
+      }
+      c.fillStyle = "#fff";
+      const mx = this.sx(g.aim.x), my = this.sy(g.aim.y);
+      c.fillRect(mx - 6, my - 1, 12, 2); c.fillRect(mx - 1, my - 6, 2, 12);
+    }
+
+    pressureColor(value, alpha = 1) {
+      const rgb = value < 0.35 ? "110,190,255" : value < 0.65 ? "255,200,60" : "255,80,60";
+      return `rgba(${rgb},${alpha})`;
+    }
+
+    // A shaded U through the five linemen that bends as they give ground.
+    drawPocket() {
+      const c = this.ctx, g = this.game, line = g.offense.slice(0, 5).sort((a, b) => a.y - b.y);
+      const back = Math.min(g.qb.x - 1.5, line[0].x, line[4].x);
+      c.beginPath();
+      c.moveTo(this.sx(back), this.sy(line[0].y));
+      for (const o of line) c.lineTo(this.sx(o.x), this.sy(o.y));
+      c.lineTo(this.sx(back), this.sy(line[4].y));
+      c.fillStyle = this.pressureColor(g.pressure, 0.14); c.fill();
+      // Stroke only the wall of blockers, leaving the back of the U open.
+      c.beginPath(); c.moveTo(this.sx(back), this.sy(line[0].y));
+      for (const o of line) c.lineTo(this.sx(o.x), this.sy(o.y));
+      c.lineTo(this.sx(back), this.sy(line[4].y));
+      c.strokeStyle = this.pressureColor(g.pressure, 0.5); c.lineWidth = 2; c.stroke();
+    }
+
+    // Hands-on-chest marks, colored by who is winning each matchup.
+    drawEngagements() {
+      const c = this.ctx;
+      for (const d of this.game.defense) {
+        const o = d.engaged;
+        if (!o || !d.rush) continue;
+        const lev = Math.min(1, d.rush.lev);
+        const x = (this.sx(d.x) + this.sx(o.x)) / 2, y = (this.sy(d.y) + this.sy(o.y)) / 2 + 14;
+        c.fillStyle = "rgba(5,12,8,.75)"; c.fillRect(x - 11, y, 22, 5);
+        c.fillStyle = this.pressureColor(lev); c.fillRect(x - 10, y + 1, Math.max(2, 20 * lev), 3);
+      }
+    }
+
+    drawCallouts() {
+      for (const call of this.game.callouts) {
+        const x = this.sx(call.player.x), y = this.sy(call.player.y) - 22 - (0.9 - call.time) * 12;
+        this.ctx.fillStyle = "rgba(5,12,8,.8)";
+        this.ctx.fillRect(x - call.text.length * 3.3 - 3, y - 10, call.text.length * 6.6 + 6, 13);
+        this.text(call.text, x, y, 11, "#ffd83d");
+      }
+    }
+
+    drawPressure() {
+      const g = this.game, p = g.pressure;
+      const label = p < 0.35 ? "CLEAN POCKET" : p < 0.65 ? "PRESSURE" : "COLLAPSING!";
+      this.panel(10, 8, 150, 24);
+      this.text(label, 85, 25, 13, this.pressureColor(p));
+      // Red ring on anyone who is loose and closing in.
+      const c = this.ctx;
+      c.strokeStyle = "#ff5a45"; c.lineWidth = 2;
+      for (const d of g.defense) {
+        if (d.job !== "rush" || d.engaged || !d.rush?.beatCount) continue;
+        c.beginPath(); c.ellipse(this.sx(d.x), this.sy(d.y) + 8, 12, 6, 0, 0, Math.PI * 2); c.stroke();
+      }
     }
 
     panel(x, y, w, h) {

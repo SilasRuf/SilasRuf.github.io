@@ -51,7 +51,7 @@
     { name: "SMASH",       type: "pass", X: "curl",  Z: "curl",  H: "corner", Y: "out",  RB: "check" },
     { name: "MESH",        type: "pass", X: "post",  Z: "in",    H: "drag",   Y: "drag", RB: "flat"  },
     { name: "HB DIVE",     type: "run",  X: "block", Z: "block", H: "block",  Y: "block", RB: "mesh", gap: 0 },
-    { name: "HB SWEEP",    type: "run",  X: "block", Z: "block", H: "block",  Y: "block", RB: "mesh", gap: 9 }
+    { name: "HB SWEEP",    type: "run",  X: "block", Z: "block", H: "block",  Y: "block", RB: "mesh", gap: 11 }
   ];
 
   function makePlayer(team, pos, num, x, y, extra = {}) {
@@ -126,6 +126,7 @@
       this.firstDownAt = 35;
       this.conversion = false;
       this.playIndex = 0;
+      this.ratings = {};
       this.stats = { passYards: 0, rushYards: 0, completions: 0, attempts: 0 };
       this.lineUp(false);
     }
@@ -151,11 +152,11 @@
     buildFormation() {
       const los = this.ballOn, C = MID, play = PLAYS[this.playIndex];
       const cap = x => Math.min(x, 109);
-      const ol = [-4, -2, 0, 2, 4].map((dy, i) =>
+      const ol = [-5.2, -2.6, 0, 2.6, 5.2].map((dy, i) =>
         makePlayer("off", "OL", [74, 66, 55, 67, 72][i], los - 0.7, C + dy));
       this.qb = makePlayer("off", "QB", 12, los - 5, C);
       const rb = makePlayer("off", "RB", 22, los - 5.2, C - 2.8, { role: "RB" });
-      const te = makePlayer("off", "TE", 87, los - 0.8, C + 6.2, { role: "Y" });
+      const te = makePlayer("off", "TE", 87, los - 0.8, C + 7.8, { role: "Y" });
       const x = makePlayer("off", "WR", 11, los - 0.7, 6, { role: "X" });
       const z = makePlayer("off", "WR", 81, los - 0.7, FIELD_W - 6, { role: "Z" });
       const h = makePlayer("off", "WR", 13, los - 1.5, 14.5, { role: "H" });
@@ -165,14 +166,14 @@
       for (const rec of this.receivers) this.assignRoute(rec, play);
 
       // 4-2-5: four down linemen, two linebackers, five defensive backs.
-      const dl = [-5.4, -1.2, 1.4, 5.4].map((dy, i) =>
+      const dl = [-6.8, -1.7, 1.9, 6.8].map((dy, i) =>
         makePlayer("def", "DL", [91, 95, 97, 99][i], cap(los + 0.8), C + dy, { job: "rush" }));
       const will = makePlayer("def", "LB", 52, cap(los + 4.8), C - 3.2);
       const mike = makePlayer("def", "LB", 54, cap(los + 4.8), C + 3.6);
       const cb1 = makePlayer("def", "CB", 21, cap(los + 5.5), x.y);
       const cb2 = makePlayer("def", "CB", 24, cap(los + 5.5), z.y);
       const nickel = makePlayer("def", "CB", 29, cap(los + 4.5), h.y + 0.5);
-      const ss = makePlayer("def", "S", 33, cap(los + 7.5), C + 10);
+      const ss = makePlayer("def", "S", 33, cap(los + 7.5), C + 11);
       const fs = makePlayer("def", "S", 31, cap(los + 13), C - 1);
       this.defense = [...dl, will, mike, cb1, cb2, nickel, ss, fs];
 
@@ -195,6 +196,9 @@
       this.pass = null;
       this.aim = null;
       this.kick = null;
+      this.callouts = [];
+      this.pressure = 0;
+      this.dropback = null;
     }
 
     assignRoute(rec, play) {
@@ -258,7 +262,8 @@
       this.ball.state = "qb";
       for (const d of this.defense) d.react = rand(0.1, 0.25);
       if (this.play.type === "run") this.assignRunBlocks();
-      this.message = this.play.type === "run" ? "Press F to hand off!" : "Drag back and release to pass.";
+      else this.setupProtection();
+      this.message = this.play.type === "run" ? "Press F to hand off!" : "Point with the mouse and click to pass.";
     }
 
     // Run plays have set assignments so linemen climb to the linebackers.
@@ -268,6 +273,8 @@
       const [x, h, te, z] = this.receivers;
       for (const [blocker, defender] of [[lt, de1], [lg, dt1], [rg, dt2], [rt, de2], [c, will],
         [te, mike], [x, cb1], [z, cb2], [h, nickel]]) blocker.mark = defender;
+      // On the sweep the guard pulls for the play-side linebacker.
+      if (this.play.gap > 4) { lg.mark = will; c.mark = dt1; }
       // A tight end with nobody close enough would otherwise ignore his assignment.
       if (dist(te, ss) < dist(te, mike)) te.mark = ss;
     }
@@ -290,6 +297,8 @@
     }
 
     giveBallTo(player, how) {
+      if (this.pocketActive()) this.releasePocket();
+      this.dropback = null;
       this.carrier = player;
       player.how = how;
       player.jukeTime = 0; player.jukeCooldown = 0; player.diveTime = 0; player.slow = 0; player.grace = 0;
@@ -330,71 +339,66 @@
       p.diveTime = 0.32;
     }
 
-    // Mouse / touch passing. Coordinates are yards.
-    // aim.mode "drag": slingshot. A short click throws to the clicked spot.
-    startAim() { if (this.canThrow()) this.aim = { mode: "drag", x: null, y: null }; }
+    // ---------- Passing ----------
+    // The mouse position (in yards) shows where the ball will go.
+    setAim(x, y) { this.aim = { x, y }; }
+    clearAim() { this.aim = null; }
 
-    dragAim(dx, dy) {                      // dx, dy = landing offset from the QB
-      if (!this.aim) return;
-      const len = Math.hypot(dx, dy), s = len > TUNING.maxThrow ? TUNING.maxThrow / len : 1;
-      this.aim.x = this.qb.x + dx * s;
-      this.aim.y = this.qb.y + dy * s;
-    }
+    flightTime(x, y) { return 0.25 + Math.hypot(x - this.qb.x, y - this.qb.y) / TUNING.ballSpeed; }
 
-    releaseAim() {
-      const a = this.aim;
-      this.aim = null;
-      if (a && a.x !== null) this.throwBall(a.x, a.y, false);
-    }
-
-    cancelAim() { this.aim = null; }
-
-    clickThrow(x, y) {
-      this.aim = null;
-      this.throwBall(x, y, true);
+    // Where a throw aimed at (x, y) will actually be sent, before accuracy error.
+    // Pointing at a receiver leads him to where he will be.
+    previewThrow(x, y) {
+      const receiver = this.receivers
+        .filter(r => Math.hypot(r.x - x, r.y - y) < 2.8)
+        .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0] || null;
+      if (receiver) {
+        let spot = { x: receiver.x, y: receiver.y };
+        for (let i = 0; i < 3; i++) spot = this.predict(receiver, this.flightTime(spot.x, spot.y));
+        x = spot.x; y = spot.y;
+      }
+      const dx = x - this.qb.x, dy = y - this.qb.y, len = Math.hypot(dx, dy);
+      const s = len > TUNING.maxThrow ? TUNING.maxThrow / len : 1;
+      return { x: this.qb.x + dx * s, y: this.qb.y + dy * s, length: len * s, receiver };
     }
 
     // Where a receiver will be `time` seconds from now if they keep their route.
     predict(rec, time) {
-      if (!rec.route) return { x: rec.x, y: rec.y };
+      if (!rec.route || rec.protecting) return { x: rec.x, y: rec.y };
+      if (rec.drill) return { x: rec.x + rec.vx * Math.min(time, 0.8), y: rec.y + rec.vy * Math.min(time, 0.8) };
       const ghost = { ...rec, route: { ...rec.route, heading: [...rec.route.heading] } };
       for (let t = 0; t < time; t += 1 / 60) runRoute(ghost, Math.min(1 / 60, time - t));
       return { x: ghost.x, y: ghost.y };
     }
 
-    throwBall(x, y, assist) {
+    throwBall(x, y) {
       if (!this.canThrow()) return;
       const qb = this.qb;
-      const flightFor = (tx, ty) => 0.25 + Math.hypot(tx - qb.x, ty - qb.y) / TUNING.ballSpeed;
-      // Clicking near a receiver leads the throw to where they will be.
-      if (assist) {
-        const rec = this.receivers.find(r => r.route && Math.hypot(r.x - x, r.y - y) < 2.8);
-        if (rec) {
-          let spot = { x: rec.x, y: rec.y };
-          for (let i = 0; i < 3; i++) spot = this.predict(rec, flightFor(spot.x, spot.y));
-          x = spot.x; y = spot.y;
-        }
-      }
-      let dx = x - qb.x, dy = y - qb.y;
-      let len = Math.hypot(dx, dy);
+      const aim = this.previewThrow(x, y);
+      const len = aim.length;
       if (len < 2) return;
-      if (len > TUNING.maxThrow) { dx *= TUNING.maxThrow / len; dy *= TUNING.maxThrow / len; len = TUNING.maxThrow; }
       // Longer, rushed, or on-the-run throws are less accurate.
-      const pressured = this.defense.some(d => !d.engaged && dist(d, qb) < 2.5);
+      const closest = Math.min(...this.defense.map(d => d.engaged ? 99 : dist(d, qb)));
+      const rushed = Math.max(closest < 2.5 ? 0.9 : 0, this.pressure > 0.55 ? (this.pressure - 0.55) * 1.6 : 0);
       const moving = Math.hypot(qb.vx, qb.vy) > 2;
-      const error = 0.1 + len * 0.022 + (pressured ? 0.9 : 0) + (moving ? 0.4 : 0);
+      const error = 0.1 + len * 0.022 + rushed + (moving ? 0.4 : 0);
       const angle = rand(0, Math.PI * 2), miss = rand(0, error);
-      const tx = qb.x + dx + Math.cos(angle) * miss, ty = qb.y + dy + Math.sin(angle) * miss;
-      const time = flightFor(tx, ty);
+      const tx = aim.x + Math.cos(angle) * miss, ty = aim.y + Math.sin(angle) * miss;
+      const time = this.flightTime(tx, ty);
       this.pass = { sx: qb.x, sy: qb.y, tx, ty, time, t: 0, peak: clamp(0.3 + len * 0.13, 0.5, 7), tipped: new Set(), hawks: [] };
-      this.ball.state = "air";
-      this.stats.attempts++;
 
       // Up to two receivers who can reach the spot go get the ball.
       this.pass.hawks = this.receivers
-        .map(r => ({ r, gap: Math.hypot(this.predict(r, time).x - tx, this.predict(r, time).y - ty) }))
-        .filter(o => Math.hypot(o.r.x - tx, o.r.y - ty) <= o.r.speed * time + 1.5 && o.gap < 9)
+        .map(r => { const at = this.predict(r, time); return { r, gap: Math.hypot(at.x - tx, at.y - ty) }; })
+        .filter(o => Math.hypot(o.r.x - tx, o.r.y - ty) <= o.r.speed * time + 1.5 && (o.gap < 9 || o.r === aim.receiver))
         .sort((a, b) => a.gap - b.gap).slice(0, 2).map(o => o.r);
+      if (this.pass.hawks.includes(this.rb) && this.rb.protecting) {
+        if (this.rb.mark?.engaged === this.rb) this.rb.mark.engaged = null;
+        this.rb.protecting = false; this.rb.blocking = false;
+      }
+      this.ball.state = "air";
+      this.aim = null;
+      this.stats.attempts++;
       for (const d of this.defense) d.ballReact = rand(0.28, 0.55) + (d.job === "man" ? 0.1 : 0);
       this.message = "Pass in the air!";
     }
@@ -417,8 +421,18 @@
         p.immune = Math.max(0, p.immune - dt);
       }
 
-      this.updateBlocking(dt);
-      this.updateOffense(dt);
+      for (const c of this.callouts) c.time -= dt;
+      this.callouts = this.callouts.filter(c => c.time > 0);
+
+      // Pass protection and open-field blocking are separate systems.
+      if (this.pocketActive()) {
+        for (const o of this.offense) if (o.pos !== "OL" && !o.protecting) o.blocking = false;
+        this.updateOffense(dt);
+        this.updatePocket(dt);
+      } else {
+        this.updateBlocking(dt);
+        this.updateOffense(dt);
+      }
       this.updateDefense(dt);
       this.separate();
 
@@ -433,7 +447,7 @@
         this.ball.x = this.carrier.x + 0.4; this.ball.y = this.carrier.y; this.ball.z = 0.8;
         this.checkCarrier();
       } else if (this.ball.state === "qb") {
-        this.checkSack();
+        this.checkSack(dt);
       }
     }
 
@@ -447,28 +461,70 @@
 
     updateOffense(dt) {
       const input = this.inputVector();
-      // Quarterback in the pocket: full manual control.
+      // Quarterback in the pocket: drops back on his own until you take over.
       if (this.carrier !== this.qb) {
-        if (this.ball.state === "qb") {
-          const l = Math.hypot(input.x, input.y) || 1;
-          drive(this.qb, input.x / l * this.qb.speed, input.y / l * this.qb.speed, dt);
-          this.qb.x = Math.max(-9, this.qb.x);
-          this.qb.y = clamp(this.qb.y, 1, FIELD_W - 1);
-        } else drive(this.qb, 0, 0, dt);
+        if (this.ball.state === "qb") this.moveQuarterback(input, dt);
+        else drive(this.qb, 0, 0, dt);
       }
       if (this.carrier) this.moveCarrier(this.carrier, input, dt);
 
+      const pocket = this.pocketActive();
       for (const p of this.offense) {
-        if (p === this.qb || p === this.carrier || p.blocking) continue;
+        if (p === this.qb || p === this.carrier || p.blocking || (pocket && p.pos === "OL")) continue;
         if (this.ball.state === "air" && this.pass.hawks.includes(p)) {
           const left = Math.max(0.05, this.pass.time - this.pass.t);
           const need = Math.hypot(this.pass.tx - p.x, this.pass.ty - p.y) / left;
           // Stay on route early, then break to the ball.
-          if (this.pass.t < 0.15 && p.route) runRoute(p, dt);
+          if (this.pass.t < 0.15 && p.route && !p.drill) runRoute(p, dt);
           else seek(p, this.pass.tx, this.pass.ty, dt, clamp(need * 1.08, 1.5, p.speed * 1.05), false);
-        } else if (p.route) runRoute(p, dt);
-        else drive(p, 0, 0, dt);
+        } else if (p.protecting && pocket) continue;       // handled by the pocket
+        else if (p.route) {
+          if (this.shouldScrambleDrill(p)) this.scrambleDrill(p, dt);
+          else runRoute(p, dt);
+        } else drive(p, 0, 0, dt);
       }
+    }
+
+    moveQuarterback(input, dt) {
+      const qb = this.qb;
+      if (input.x || input.y) {
+        this.dropback = null;
+        const l = Math.hypot(input.x, input.y);
+        // Backpedaling is slower than stepping up or sliding.
+        const vx = input.x / l * qb.speed * (input.x < 0 ? 0.65 : 1);
+        drive(qb, vx, input.y / l * qb.speed, dt);
+      } else if (this.dropback) {
+        seek(qb, this.dropback.x, this.dropback.y, dt, qb.speed * 0.8);
+        if (dist(qb, this.dropback) < 0.15) this.dropback = null;
+      } else drive(qb, 0, 0, dt);
+      qb.x = Math.max(-9, qb.x);
+      qb.y = clamp(qb.y, 1, FIELD_W - 1);
+    }
+
+    // When a play drags on, finished receivers keep working to get open.
+    shouldScrambleDrill(p) {
+      const r = p.route;
+      if (this.ball.state !== "qb" || this.play.type !== "pass" || this.playTime < 2.8) return false;
+      const finished = r.index >= r.pts.length;
+      return !!p.drill || (finished && (r.sit || p.x > 104 || this.playTime > 4.2));
+    }
+
+    scrambleDrill(p, dt) {
+      if (!p.drill || p.drill.time <= 0 || dist(p, p.drill) < 0.8) {
+        // Try a few nearby spots and move to the one farthest from any defender.
+        let best = null;
+        for (let i = 0; i < 7; i++) {
+          const spot = {
+            x: clamp(p.x + rand(-6, 7), this.ballOn + 2, 108),
+            y: clamp(p.y + rand(-8, 8) + (this.qb.y - MID) * 0.15, 3, FIELD_W - 3)
+          };
+          const room = Math.min(...this.defense.map(d => dist(d, spot)));
+          if (!best || room > best.room) best = { ...spot, room };
+        }
+        p.drill = { x: best.x, y: best.y, time: rand(0.9, 1.5) };
+      }
+      p.drill.time -= dt;
+      seek(p, p.drill.x, p.drill.y, dt, p.speed * 0.85);
     }
 
     moveCarrier(p, input, dt) {
@@ -574,7 +630,11 @@
 
     updateDefense(dt) {
       const runner = this.carrier;
+      const pocket = this.pocketActive();
+      if (pocket) this.assignPlasters();
       for (const d of this.defense) {
+        // The pocket moves pass rushers; unblocked ones may still react to a throw.
+        if (pocket && d.job === "rush" && (this.ball.state === "qb" || d.engaged)) continue;
         if (d.stun > 0) { d.vx *= 0.85; d.vy *= 0.85; continue; }
         if (d.engaged) {
           // Locked up: only slow progress toward the ball.
@@ -614,23 +674,38 @@
       }
     }
 
+    // On long plays, zone defenders each pick up a receiver instead of guarding grass.
+    assignPlasters() {
+      for (const d of this.defense) d.plaster = null;
+      const scrambling = Math.abs(this.qb.y - MID) > 8;
+      if (this.ball.state !== "qb" || (this.playTime < 3.2 && !scrambling)) return;
+      const taken = new Set(this.defense.filter(d => d.job === "man").map(d => d.mark));
+      const open = this.receivers.filter(r => !taken.has(r) && !r.protecting && r.x > this.ballOn - 1);
+      for (const d of this.defense.filter(d => d.job === "zone" && !d.zone.deep)) {
+        const r = open.filter(o => dist(d, o) < 16).sort((a, b) => dist(d, a) - dist(d, b))[0];
+        if (!r) continue;
+        d.plaster = r; open.splice(open.indexOf(r), 1);
+      }
+    }
+
+    // Pass rushers go for the ball. Everyone else stays in coverage until
+    // someone actually crosses the line of scrimmage or the ball is thrown.
     assignmentMove(d, dt) {
       if (d.job === "rush") {
         if (d.react > 0 && this.playTime < 0.3) return;
         return seek(d, this.qb.x, this.qb.y, dt, d.speed, false);
       }
-      // Come after the quarterback if he nears the line, retreats deep, or holds it too long.
-      const { qb } = this;
-      const chase = (qb.x > this.ballOn - 1.2 && this.playTime > 0.6) || qb.x < this.ballOn - 11 || this.playTime > 6;
-      if (this.ball.state === "qb" && chase)
-        return seek(d, qb.x, qb.y, dt, d.speed * TUNING.pursuitSpeed, false);
       if (d.job === "man") {
         const m = d.mark;
         // Cushion closes as the play develops.
         const cushion = Math.max(0.2, d.cushion - this.playTime * 1.2);
         let tx = m.x + m.vx * 0.12 + cushion, ty = m.y + m.vy * 0.1;
-        if (m.x < this.ballOn - 2) tx = Math.max(this.ballOn + 4, tx);   // don't chase into the backfield
+        if (m.x < this.ballOn - 1) tx = Math.max(this.ballOn + 4, tx);   // don't chase into the backfield
         return seek(d, tx, ty, dt, d.speed, false);
+      }
+      if (d.plaster) {
+        const m = d.plaster;
+        return seek(d, m.x + m.vx * 0.15 + 0.8, m.y + m.vy * 0.15, dt, d.speed * 0.95, false);
       }
       const z = d.zone;
       if (z.deep) {
@@ -743,8 +818,13 @@
       }
     }
 
-    checkSack() {
+    checkSack(dt) {
       for (const d of this.defense) {
+        // A blocker pushed into the QB's lap still leaves the rusher an arm free.
+        if (d.engaged && d.rush && d.rush.lev > 0.55 && dist(d, this.qb) < 2.1 && Math.random() < 0.9 * dt) {
+          this.carrier = this.qb; this.qb.how = "sack";
+          return this.downed("SACKED!", true);
+        }
         if (d.stun > 0 || d.engaged || dist(d, this.qb) > TUNING.tackleRadius) continue;
         if (Math.random() < 0.08) { d.stun = 0.9; this.message = "Escaped the rush!"; continue; }
         this.carrier = this.qb; this.qb.how = "sack";
@@ -965,7 +1045,7 @@
         case "live":
           if (this.carrier) return "RUNNING:  W/S STEER  •  A SLOW  •  SHIFT JUKE  •  SPACE DIVE";
           if (this.ball.state === "air") return "BALL IN THE AIR";
-          return `${this.canHandoff() ? "F: HAND OFF  •  " : ""}DRAG BACK & RELEASE (OR CLICK) TO PASS  •  WASD: MOVE`;
+          return `${this.canHandoff() ? "F: HAND OFF  •  " : ""}MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE IN POCKET  •  V: POCKET OUTLINE`;
         case "over": return "E: CONTINUE";
         case "pat": return "K: EXTRA POINT  •  E: GO FOR TWO";
         case "kick": return "E: KICK";
@@ -975,6 +1055,7 @@
     }
   }
 
+  window.FootballCore = { MID, FIELD_W, clamp, dist, rand, drive, seek };
   window.FootballGame = FootballGame;
   window.FIELD_W = FIELD_W;
 })();
