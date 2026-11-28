@@ -26,7 +26,6 @@
 
   window.addEventListener("keydown", e => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.code === "KeyV" && !e.repeat) renderer.showPocket = !renderer.showPocket;
     if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault();
     game.keyDown(keyName(e), e.repeat);
   });

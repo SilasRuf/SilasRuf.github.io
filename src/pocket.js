@@ -7,12 +7,14 @@
   // Everything that controls how the line play feels.
   const POCKET = {
     dropDepth: 7.4,          // yards behind the line where the QB sets up
-    pressureBuild: 0.19,     // leverage a rusher gains per second just by working
-    ratingWeight: 0.22,      // how much a talent mismatch matters
-    repTime: [0.4, 0.75],    // seconds between hand-fighting "reps"
-    repWin: [0.17, 0.36],     // leverage gained when the rusher wins a rep
-    repLoss: [0.06, 0.15],   // leverage lost when the blocker resets
-    doubleTeam: 0.3,         // rusher progress multiplier against two blockers
+    pushPace: 1.6,           // how fast the rush walks blockers backward
+    wearRate: 0.22,          // extra push per second as the linemen tire
+    beatRate: 0.03,          // chance per second that one rusher cleanly beats his block
+    chaseRate: 0.45,         // extra chance per second to disengage when the QB leaves the pocket
+    ratingWeight: 0.8,       // how much a talent mismatch matters
+    surge: [-0.35, 2.2],      // push swings between the blocker anchoring and the rusher driving
+    surgeTime: [0.4, 0.9],
+    doubleTeam: 0.65,         // rusher progress multiplier against two blockers
     stuntChance: 0.24,
     stuntMissChance: 0.28,   // chance the line is slow to sort out a stunt
     contact: 1.25            // yards at which a blocker can lock on
@@ -24,14 +26,13 @@
 
   // push = drive toward the QB, rim = travel around the pocket (both yd/s).
   const MOVES = {
-    bull:  { label: "BULL RUSH", push: [0.3, 1.5],  rim: [0, 0] },
-    speed: { label: "SPEED",     push: [0.15, 0.8], rim: [0.7, 2.1] },
-    bend:  { label: "BEND",      push: [0.25, 1.0], rim: [0.5, 1.6] },
-    swim:  { label: "SWIM",      push: [0.2, 1.1],  rim: [0, 0] }
+    bull:  { push: 0.85, rim: 0 },
+    speed: { push: 0.6, rim: 1.15 },
+    bend:  { push: 0.7, rim: 0.9 },
+    swim:  { push: 0.7, rim: 0 }
   };
 
   const unit = (dx, dy) => { const l = Math.hypot(dx, dy) || 1; return { x: dx / l, y: dy / l }; };
-  const lerp = (range, t) => range[0] + (range[1] - range[0]) * t;
   const pick = list => list[Math.floor(Math.random() * list.length)];
 
   const methods = {
@@ -53,7 +54,6 @@
       this.pocketRef = { x: this.qb.x, y: this.qb.y };
       this.dropSpot = { x: Math.max(-8.5, this.ballOn - POCKET.dropDepth), y: MID };
       this.dropback = { ...this.dropSpot };          // cleared once you move the QB
-      this.pressure = 0;
 
       line.forEach((o, i) => { o.slot = i; o.mark = null; o.helping = null; o.confused = 0; o.beaten = 0; });
       const front = rushers.filter(d => d.pos === "DL").sort((a, b) => a.y - b.y);
@@ -79,7 +79,10 @@
     },
 
     newRush(move, edge, side) {
-      return { move, edge, side, lev: 0, rep: rand(0.3, 0.6), time: 0, turned: false, path: [], wait: 0, countered: false, burst: 0 };
+      return {
+        move, edge, side, time: 0, engagedFor: 0, surge: 0.8, surgeGoal: 0.8, surgeTime: 0,
+        turned: false, path: [], wait: 0, countered: false, beaten: false, slip: null
+      };
     },
 
     // Two neighbors cross: one slants into the other's gap, the partner loops behind him.
@@ -87,7 +90,6 @@
       const [first, second] = pick([[1, 2], [2, 1], [1, 0], [2, 3], [0, 1], [3, 2]]);
       const a = front[first], b = front[second], L = this.ballOn;
       a.rush.path = [{ x: L - 0.9, y: b.y + (a.y < b.y ? 0.5 : -0.5) }];
-      a.rush.lev = 0.05;
       b.rush.wait = rand(0.35, 0.55);
       b.rush.path = [{ x: L + 0.7, y: (a.y + b.y) / 2 }, { x: L - 1.2, y: a.y + (a.y < b.y ? -0.4 : 0.4) }];
       // Interior and loop paths finish straight at the quarterback.
@@ -96,7 +98,7 @@
       const blocker = line.find(o => o.mark === b);
       const missed = Math.random() < POCKET.stuntMissChance;
       if (blocker) blocker.confused = b.rush.wait + (missed ? rand(0.35, 0.65) : rand(-0.15, 0.05));
-      this.stunt = { penetrator: a, looper: b, called: false };
+      this.stunt = { penetrator: a, looper: b };
     },
 
     updatePocket(dt) {
@@ -119,16 +121,18 @@
         o.confused = Math.max(0, (o.confused || 0) - dt);
         o.helping = null;
         if (o.mark && o.mark.engaged && o.mark.engaged !== o) o.mark = null;
-        // A beaten blocker who cannot get back in front looks for other work.
+        // A beaten blocker keeps chasing unless someone else is loose and needs him.
         if (o.mark && !o.mark.engaged) {
           o.beaten = dist(o, qb) > dist(o.mark, qb) + 0.4 && o.mark.rush.time > 0.8 ? o.beaten + dt : 0;
-          if (o.beaten > 0.7) { o.mark = null; o.beaten = 0; }
+          const needed = this.defense.some(d => d.job === "rush" && !d.engaged && d !== o.mark &&
+            dist(o, qb) < dist(d, qb) && !blockers.some(b => b.mark === d));
+          if (o.beaten > 0.7 && needed) { o.mark = null; o.beaten = 0; }
         }
       }
 
       if (live) this.pickUpFreeRushers(blockers);
       for (const o of blockers) {
-        if (o.stun > 0) { drive(o, 0, 0, dt); continue; }
+        if (o.stun > 0) { drive(o, 0, 0, dt); continue; }   // leftover from open-field play
         if (o.mark && o.mark.engaged === o) continue;         // moved with the matchup below
         this.moveBlocker(o, dt);
       }
@@ -139,7 +143,6 @@
         else if (live) this.moveRusher(d, dt);
       }
       if (live) this.makeContact(blockers);
-      this.updatePressure();
     },
 
     // The back stays in to catch anyone who comes free, then leaks out.
@@ -171,7 +174,7 @@
         if (o.mark) continue;
         const target = this.defense
           .filter(d => d.job === "rush" && d.engaged && dist(o, d) < 4.2 && !blockers.some(b => b !== o && b.helping === d))
-          .sort((a, b) => b.rush.lev - a.rush.lev)[0];
+          .sort((a, b) => dist(a, qb) - dist(b, qb))[0];
         if (target) o.helping = target;
       }
     },
@@ -222,10 +225,17 @@
       if (r.path.length) {
         const spot = r.path[0];
         if (Math.hypot(spot.x - d.x, spot.y - d.y) < 0.8) r.path.shift();
-        else {
-          if (this.stunt?.looper === d && !this.stunt.called) { this.stunt.called = true; this.callout(d, "STUNT"); }
-          return seek(d, spot.x, spot.y, dt, speed * 1.08, false);
-        }
+        else return seek(d, spot.x, spot.y, dt, speed * 1.08, false);
+      }
+
+      if (r.slip) {                                       // working past the blocker's shoulder
+        r.slip.time -= dt;
+        const to = unit(qb.x - d.x, qb.y - d.y);
+        let px = -to.y, py = to.x;
+        if (py * r.slip.side < 0) { px = -px; py = -py; }
+        const dir = unit(to.x * 0.55 + px * 0.85, to.y * 0.55 + py * 0.85);
+        if (r.slip.time <= 0) r.slip = null;
+        return drive(d, dir.x * speed * 0.9, dir.y * speed * 0.9, dt);
       }
 
       if (r.edge && !r.turned && (r.move === "speed" || r.move === "bend")) {
@@ -257,109 +267,89 @@
         if (!o) continue;
         for (const other of blockers) if (other !== o && other.mark === d) other.mark = null;
         o.mark = d; o.helping = null; d.engaged = o;
-        d.rush.rep = rand(0.25, 0.5); d.rush.engagedFor = 0; d.rush.path = []; d.rush.wait = 0;
-        // A second chance block starts with the rusher already winning.
-        if (d.rush.beatCount) d.rush.lev = 0.5;
+        Object.assign(d.rush, { engagedFor: 0, path: [], wait: 0, slip: null });
       }
     },
 
     // Blockers give ground to their set depth before locking on, which forms the U.
     isSet(o, d) {
-      if (this.playTime > 1.1 || d.rush.beatCount) return true;
+      if (this.playTime > 1.1 || d.rush.beaten) return true;
       const set = this.setPoint(o);
       return dist(d, this.qb) < dist(set, this.qb) + 1.1 || dist(o, set) < 0.8;
     },
 
+    // A locked-up pair moves as one: the rusher slowly walks the blocker back
+    // (or around the corner), and the blocker occasionally stalls or re-sets him.
     updateMatchup(d, o, dt, live) {
       const r = d.rush, qb = this.qb;
-      const move = MOVES[r.move];
       const helper = this.offense.find(b => b.helping === d && dist(b, d) < 1.9);
+      const edge = (this.rating(d) - this.rating(o) * (o.pos === "OL" ? 1 : 0.8)) * POCKET.ratingWeight;
+      r.engagedFor += dt;
+
+      // Now and then a rusher wins outright. This is rare early in the play.
+      if (live && r.engagedFor > 0.7 && this.playTime > 1.4) {
+        const late = Math.max(0, this.playTime - 4.5) * 0.05;
+        // Once the QB bails out of the pocket, rushers peel off to chase him.
+        const bailed = Math.abs(qb.y - MID) > 7.5 || qb.x < this.dropSpot.x - 3;
+        const odds = (POCKET.beatRate * clamp(1 + edge * 2, 0.4, 1.8) + late) * (helper ? 0.2 : 1) +
+          (bailed ? POCKET.chaseRate : 0);
+        if (Math.random() < odds * dt) return this.beatBlock(d, o);
+      }
+
+      r.surgeTime -= dt;
+      if (r.surgeTime <= 0) { r.surgeTime = rand(...POCKET.surgeTime); r.surgeGoal = rand(...POCKET.surge); }
+      r.surge += (r.surgeGoal - r.surge) * Math.min(1, dt * 5);
+      // A stalled rusher changes technique.
+      if (!r.countered && r.engagedFor > 2.4) {
+        r.countered = true;
+        r.move = r.move === "bull" ? "swim" : "bull";
+      }
+
+      const move = MOVES[r.move];
+      const strength = clamp(1 + edge, 0.55, 1.5) * POCKET.pushPace;
+      const wear = 1 + clamp((this.playTime - 1.5) * POCKET.wearRate, 0, 0.9);
+      let push = move.push * strength * wear * r.surge;
+      let rim = move.rim * strength * (0.6 + 0.4 * Math.max(0, r.surge));
+      if (helper) { push *= POCKET.doubleTeam; rim *= POCKET.doubleTeam; }
+      if (!live) { push *= 0.4; rim *= 0.3; }             // the ball is gone, effort eases
+
       let toQB = unit(qb.x - d.x, qb.y - d.y);
-
-      if (live) {
-        r.engagedFor += dt;
-        r.burst = Math.max(0, r.burst - dt);
-        const edge = (this.rating(d) - this.rating(o) * (o.pos === "OL" ? 1 : 0.75)) * POCKET.ratingWeight;
-        const help = helper ? POCKET.doubleTeam : 1;
-        // Nobody holds forever: pressure builds faster the longer the QB waits.
-        const fatigue = Math.max(0, this.playTime - 3.5) * 0.07;
-        r.lev += (POCKET.pressureBuild + edge + fatigue) * help * dt - (helper ? 0.08 * dt : 0);
-        r.rep -= dt;
-        if (r.rep <= 0) {
-          r.rep = rand(...POCKET.repTime);
-          const roll = Math.random() + edge;
-          if (roll > 0.6) {
-            r.lev += rand(...POCKET.repWin) * help; r.burst = 0.22;
-            if (r.move === "swim") r.side = -r.side;
-          } else if (roll < 0.27) r.lev -= rand(...POCKET.repLoss);
-        }
-        r.lev = Math.max(0, r.lev);
-        // Stalled rushers change it up: speed turns to power, power turns to finesse.
-        if (!r.countered && r.engagedFor > 1.9 && r.lev < 0.45) {
-          r.countered = true;
-          r.move = r.move === "bull" ? "swim" : "bull";
-        }
-        if (r.lev >= 1) return this.shedBlock(d, o, toQB);
-
-        const current = MOVES[r.move], t = clamp(r.lev, 0, 1);
-        let push = lerp(current.push, t) + (r.burst > 0 ? 1.1 : 0);
-        let rim = lerp(current.rim, t);
-        if (helper) { push *= 0.35; rim *= 0.35; }
-        // The pair cannot be driven through the quarterback.
-        if (dist(d, qb) < 2.0) push = 0;
-        // Edge rushers circle the pocket until they are level with the QB.
-        let px = -toQB.y, py = toQB.x;
-        if (px > 0) { px = -px; py = -py; }
-        if (d.x < qb.x + 0.3) rim = 0;
-        const wiggle = r.move === "swim" ? Math.sin(r.engagedFor * 7) * 0.9 : 0;
-        const vx = toQB.x * push + px * rim, vy = toQB.y * push + py * rim + wiggle * r.side;
-        d.vx = vx; d.vy = vy;
-        d.x += vx * dt; d.y = clamp(d.y + vy * dt, 1, FIELD_W - 1);
-        toQB = unit(qb.x - d.x, qb.y - d.y);
-      } else { d.vx = d.vy = 0; }
+      // The pair cannot be driven through the quarterback.
+      if (dist(d, qb) < 1.75) push = Math.min(push, 0);
+      // Edge rushers get ridden around the pocket until they are past the QB.
+      let px = -toQB.y, py = toQB.x;
+      if (px > 0) { px = -px; py = -py; }
+      if (d.x < qb.x - 0.8) rim = 0;
+      if (r.edge && d.x < qb.x + 1.2) push *= 1.6;        // turning the corner
+      const wiggle = r.move === "swim" ? Math.sin(r.engagedFor * 6) * 0.5 : 0;
+      d.vx = toQB.x * push + px * rim;
+      d.vy = toQB.y * push + py * rim + wiggle * r.side;
+      d.x += d.vx * dt; d.y = clamp(d.y + d.vy * dt, 1, FIELD_W - 1);
+      toQB = unit(qb.x - d.x, qb.y - d.y);
 
       // The blocker turns with his man and keeps his body between him and the QB.
       const tx = d.x + toQB.x * 0.95, ty = d.y + toQB.y * 0.95;
       const snap = Math.min(1, dt * 12);
-      const mx = (tx - o.x) * snap, my = (ty - o.y) * snap;
-      o.x += mx; o.y += my;
+      o.x += (tx - o.x) * snap; o.y += (ty - o.y) * snap;
       o.vx = d.vx; o.vy = d.vy;
       o.step += dt * 2.6; d.step += dt * 2.6;             // choppy footwork
     },
 
-    shedBlock(d, o, toQB) {
+    // The rusher slips a shoulder. The blocker stays on his feet and chases,
+    // and can lock back on if he gets in front again.
+    beatBlock(d, o) {
       const r = d.rush;
-      this.callout(d, MOVES[r.move].label);
-      d.engaged = null; d.immune = 0.75; d.boost = 0.7;
-      r.beatCount = (r.beatCount || 0) + 1; r.lev = 0.5; r.turned = true;
-      o.stun = o.pos === "OL" ? 0.5 : 0.8; o.beaten = 0; o.vx = o.vy = 0;
-      // Slip past one shoulder of the blocker.
-      const side = r.edge ? r.side : (d.y < o.y ? -1 : 1);
-      d.x += toQB.x * 0.55; d.y += toQB.y * 0.55 + side * 0.8;
-      d.vx = toQB.x * d.speed * 0.8; d.vy = toQB.y * d.speed * 0.8;
+      d.engaged = null; d.immune = 1.0; d.boost = 0.9;
+      r.beaten = true; r.turned = true;
+      r.slip = { time: 0.45, side: r.edge ? r.side : (d.y < o.y ? -1 : 1) };
+      o.beaten = 0;
     },
-
-    // 0 = clean pocket, 1 = a defender is on top of the quarterback.
-    updatePressure() {
-      let worst = 0;
-      for (const d of this.defense) {
-        if (d.job !== "rush") continue;
-        const gap = dist(d, this.qb);
-        const value = d.engaged
-          ? clamp(d.rush.lev, 0, 1) * clamp(1 - (gap - 2) / 6, 0, 1)
-          : clamp(1 - (gap - 1.5) / 5.5, 0, 1);
-        worst = Math.max(worst, value);
-      }
-      this.pressure = worst;
-    },
-
-    callout(player, text) { this.callouts.push({ player, text, time: 0.9 }); },
 
     // When the ball leaves the pocket, current blocks linger briefly in open-field rules.
     releasePocket() {
       for (const d of this.defense) {
         if (!d.engaged) continue;
-        d.engageTime = rand(0.25, 0.9);
+        d.engageTime = rand(1.0, 2.2);
         d.engaged.mark = d;
       }
       for (const o of this.offense) o.helping = null;

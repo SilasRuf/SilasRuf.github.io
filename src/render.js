@@ -14,7 +14,6 @@
     constructor(canvas, game) {
       this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.game = game;
       this.camX = 0;
-      this.showPocket = true;
     }
 
     // World (yards) <-> screen (pixels)
@@ -43,17 +42,12 @@
       this.drawMarkers();
       if (g.state === "ready") this.drawRoutes();
 
-      const inPocket = g.pocketActive() && g.ball.state === "qb";
-      if (inPocket && this.showPocket) this.drawPocket();
       const showBall = g.ball.state !== "dead";
       // Players lower on the screen are drawn in front.
       for (const p of [...g.players].sort((a, b) => a.y - b.y)) this.drawPlayer(p);
       if (g.state === "ready") this.drawReceiverTags();
-      if (g.pocketActive()) this.drawEngagements();
       if (showBall) this.drawBall();
       if (g.aim && g.canThrow()) this.drawAim();
-      if (g.state === "live") this.drawCallouts();
-      if (inPocket) this.drawPressure();
       if (g.pass && g.ball.state === "air") this.drawTarget(g.pass.tx, g.pass.ty);
       this.drawOverlay();
     }
@@ -238,71 +232,10 @@
         c.fillRect(this.sx(x) - 2, this.sy(y) - z * 11 - 2, 4, 4);
       }
       this.drawTarget(a.x, a.y);
-      // Mark the receiver being led, and where the mouse is.
-      if (a.receiver) {
-        c.strokeStyle = "#b8ed75"; c.lineWidth = 2;
-        c.strokeRect(this.sx(a.receiver.x) - 13, this.sy(a.receiver.y) - 19, 26, 33);
-      }
+      // Where the mouse is (differs from the target only beyond maximum range).
       c.fillStyle = "#fff";
       const mx = this.sx(g.aim.x), my = this.sy(g.aim.y);
       c.fillRect(mx - 6, my - 1, 12, 2); c.fillRect(mx - 1, my - 6, 2, 12);
-    }
-
-    pressureColor(value, alpha = 1) {
-      const rgb = value < 0.35 ? "110,190,255" : value < 0.65 ? "255,200,60" : "255,80,60";
-      return `rgba(${rgb},${alpha})`;
-    }
-
-    // A shaded U through the five linemen that bends as they give ground.
-    drawPocket() {
-      const c = this.ctx, g = this.game, line = g.offense.slice(0, 5).sort((a, b) => a.y - b.y);
-      const back = Math.min(g.qb.x - 1.5, line[0].x, line[4].x);
-      c.beginPath();
-      c.moveTo(this.sx(back), this.sy(line[0].y));
-      for (const o of line) c.lineTo(this.sx(o.x), this.sy(o.y));
-      c.lineTo(this.sx(back), this.sy(line[4].y));
-      c.fillStyle = this.pressureColor(g.pressure, 0.14); c.fill();
-      // Stroke only the wall of blockers, leaving the back of the U open.
-      c.beginPath(); c.moveTo(this.sx(back), this.sy(line[0].y));
-      for (const o of line) c.lineTo(this.sx(o.x), this.sy(o.y));
-      c.lineTo(this.sx(back), this.sy(line[4].y));
-      c.strokeStyle = this.pressureColor(g.pressure, 0.5); c.lineWidth = 2; c.stroke();
-    }
-
-    // Hands-on-chest marks, colored by who is winning each matchup.
-    drawEngagements() {
-      const c = this.ctx;
-      for (const d of this.game.defense) {
-        const o = d.engaged;
-        if (!o || !d.rush) continue;
-        const lev = Math.min(1, d.rush.lev);
-        const x = (this.sx(d.x) + this.sx(o.x)) / 2, y = (this.sy(d.y) + this.sy(o.y)) / 2 + 14;
-        c.fillStyle = "rgba(5,12,8,.75)"; c.fillRect(x - 11, y, 22, 5);
-        c.fillStyle = this.pressureColor(lev); c.fillRect(x - 10, y + 1, Math.max(2, 20 * lev), 3);
-      }
-    }
-
-    drawCallouts() {
-      for (const call of this.game.callouts) {
-        const x = this.sx(call.player.x), y = this.sy(call.player.y) - 22 - (0.9 - call.time) * 12;
-        this.ctx.fillStyle = "rgba(5,12,8,.8)";
-        this.ctx.fillRect(x - call.text.length * 3.3 - 3, y - 10, call.text.length * 6.6 + 6, 13);
-        this.text(call.text, x, y, 11, "#ffd83d");
-      }
-    }
-
-    drawPressure() {
-      const g = this.game, p = g.pressure;
-      const label = p < 0.35 ? "CLEAN POCKET" : p < 0.65 ? "PRESSURE" : "COLLAPSING!";
-      this.panel(10, 8, 150, 24);
-      this.text(label, 85, 25, 13, this.pressureColor(p));
-      // Red ring on anyone who is loose and closing in.
-      const c = this.ctx;
-      c.strokeStyle = "#ff5a45"; c.lineWidth = 2;
-      for (const d of g.defense) {
-        if (d.job !== "rush" || d.engaged || !d.rush?.beatCount) continue;
-        c.beginPath(); c.ellipse(this.sx(d.x), this.sy(d.y) + 8, 12, 6, 0, 0, Math.PI * 2); c.stroke();
-      }
     }
 
     panel(x, y, w, h) {

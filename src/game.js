@@ -196,8 +196,6 @@
       this.pass = null;
       this.aim = null;
       this.kick = null;
-      this.callouts = [];
-      this.pressure = 0;
       this.dropback = null;
     }
 
@@ -346,20 +344,11 @@
 
     flightTime(x, y) { return 0.25 + Math.hypot(x - this.qb.x, y - this.qb.y) / TUNING.ballSpeed; }
 
-    // Where a throw aimed at (x, y) will actually be sent, before accuracy error.
-    // Pointing at a receiver leads him to where he will be.
+    // Where a throw aimed at (x, y) will land: exactly there, up to maximum range.
     previewThrow(x, y) {
-      const receiver = this.receivers
-        .filter(r => Math.hypot(r.x - x, r.y - y) < 2.8)
-        .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0] || null;
-      if (receiver) {
-        let spot = { x: receiver.x, y: receiver.y };
-        for (let i = 0; i < 3; i++) spot = this.predict(receiver, this.flightTime(spot.x, spot.y));
-        x = spot.x; y = spot.y;
-      }
       const dx = x - this.qb.x, dy = y - this.qb.y, len = Math.hypot(dx, dy);
       const s = len > TUNING.maxThrow ? TUNING.maxThrow / len : 1;
-      return { x: this.qb.x + dx * s, y: this.qb.y + dy * s, length: len * s, receiver };
+      return { x: this.qb.x + dx * s, y: this.qb.y + dy * s, length: len * s };
     }
 
     // Where a receiver will be `time` seconds from now if they keep their route.
@@ -377,20 +366,14 @@
       const aim = this.previewThrow(x, y);
       const len = aim.length;
       if (len < 2) return;
-      // Longer, rushed, or on-the-run throws are less accurate.
-      const closest = Math.min(...this.defense.map(d => d.engaged ? 99 : dist(d, qb)));
-      const rushed = Math.max(closest < 2.5 ? 0.9 : 0, this.pressure > 0.55 ? (this.pressure - 0.55) * 1.6 : 0);
-      const moving = Math.hypot(qb.vx, qb.vy) > 2;
-      const error = 0.1 + len * 0.022 + rushed + (moving ? 0.4 : 0);
-      const angle = rand(0, Math.PI * 2), miss = rand(0, error);
-      const tx = aim.x + Math.cos(angle) * miss, ty = aim.y + Math.sin(angle) * miss;
+      const tx = aim.x, ty = aim.y;
       const time = this.flightTime(tx, ty);
       this.pass = { sx: qb.x, sy: qb.y, tx, ty, time, t: 0, peak: clamp(0.3 + len * 0.13, 0.5, 7), tipped: new Set(), hawks: [] };
 
       // Up to two receivers who can reach the spot go get the ball.
       this.pass.hawks = this.receivers
         .map(r => { const at = this.predict(r, time); return { r, gap: Math.hypot(at.x - tx, at.y - ty) }; })
-        .filter(o => Math.hypot(o.r.x - tx, o.r.y - ty) <= o.r.speed * time + 1.5 && (o.gap < 9 || o.r === aim.receiver))
+        .filter(o => Math.hypot(o.r.x - tx, o.r.y - ty) <= o.r.speed * time + 1.5 && o.gap < 9)
         .sort((a, b) => a.gap - b.gap).slice(0, 2).map(o => o.r);
       if (this.pass.hawks.includes(this.rb) && this.rb.protecting) {
         if (this.rb.mark?.engaged === this.rb) this.rb.mark.engaged = null;
@@ -420,9 +403,6 @@
         p.react = Math.max(0, p.react - dt);
         p.immune = Math.max(0, p.immune - dt);
       }
-
-      for (const c of this.callouts) c.time -= dt;
-      this.callouts = this.callouts.filter(c => c.time > 0);
 
       // Pass protection and open-field blocking are separate systems.
       if (this.pocketActive()) {
@@ -821,7 +801,7 @@
     checkSack(dt) {
       for (const d of this.defense) {
         // A blocker pushed into the QB's lap still leaves the rusher an arm free.
-        if (d.engaged && d.rush && d.rush.lev > 0.55 && dist(d, this.qb) < 2.1 && Math.random() < 0.9 * dt) {
+        if (d.engaged && d.rush && dist(d, this.qb) < 1.9 && Math.random() < 0.8 * dt) {
           this.carrier = this.qb; this.qb.how = "sack";
           return this.downed("SACKED!", true);
         }
@@ -1045,7 +1025,7 @@
         case "live":
           if (this.carrier) return "RUNNING:  W/S STEER  •  A SLOW  •  SHIFT JUKE  •  SPACE DIVE";
           if (this.ball.state === "air") return "BALL IN THE AIR";
-          return `${this.canHandoff() ? "F: HAND OFF  •  " : ""}MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE IN POCKET  •  V: POCKET OUTLINE`;
+          return `${this.canHandoff() ? "F: HAND OFF  •  " : ""}MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE IN POCKET`;
         case "over": return "E: CONTINUE";
         case "pat": return "K: EXTRA POINT  •  E: GO FOR TWO";
         case "kick": return "E: KICK";
