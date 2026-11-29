@@ -14,7 +14,7 @@ Open `index.html` in a modern browser. No build step or dependencies are require
 | Mouse | Aim: shows where the ball will go |
 | Click | Throw to exactly that spot (lead receivers yourself) |
 | F | Hand off to the running back |
-| Shift | Juke |
+| Shift (hold) | QB scramble: faster running, less accurate throws |
 | Space | Dive |
 | P | Punt (4th down) |
 | K | Field goal (4th down or end of half) / extra point |
@@ -23,7 +23,7 @@ Open `index.html` in a modern browser. No build step or dependencies are require
 - 11-on-11: 11 personnel offense vs. a 4-2-5 defense
 - Four pass plays and two run plays; man and zone coverage; occasional blitz
 - Dynamic passing pocket: U-shaped protection that gets pushed back over time, bull / speed / bend / swim rushes, occasional clean beats, stunts, double teams, blitz pickup
-- Automatic dropback, scramble drill, pursuit, jukes, dives, broken tackles
+- Automatic dropback, scramble drill, QB scramble button, pursuit, dives, broken tackles
 - Incompletions, interceptions, sacks, safeties, turnover on downs
 - Punts, field goals, extra points, two-point tries
 - Four 2:00 quarters; the away team's possessions are simulated

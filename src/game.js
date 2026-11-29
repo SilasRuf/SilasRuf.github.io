@@ -18,12 +18,15 @@
     tackleRadius: 1.0,
     carrierSpeed: 0.88,     // ball carriers run a bit slower than open runners
     pursuitSpeed: 1.04,     // defenders get a burst when chasing
-    jukeMiss: 0.72          // chance a defender whiffs on a juking carrier
+    jukeMiss: 0.72,         // chance a defender whiffs on a juking carrier
+    scrambleBoost: 1.28,    // QB speed multiplier while holding Shift (scramble)
+    scrambleError: 0.10,    // throw scatter per yard of distance while scrambling
+    scrambleBaseError: 0.8  // extra throw scatter (yards) while scrambling
   };
 
   // speed = top speed (yd/s), accel = how quickly a player can change direction.
   const ATTRS = {
-    QB: { speed: 6.2, accel: 30 }, RB: { speed: 7.5, accel: 32 }, WR: { speed: 7.7, accel: 30 },
+    QB: { speed: 5.5, accel: 30 }, RB: { speed: 7.5, accel: 32 }, WR: { speed: 7.7, accel: 30 },
     TE: { speed: 6.7, accel: 24 }, OL: { speed: 4.8, accel: 20 }, DL: { speed: 5.3, accel: 20 },
     LB: { speed: 6.4, accel: 22 }, CB: { speed: 7.3, accel: 23 }, S:  { speed: 7.2, accel: 22 }
   };
@@ -227,7 +230,6 @@
       } else if (this.state === "live") {
         if (key === "f") this.handoff();
         else if (key === " ") this.dive();
-        else if (key === "shift") this.juke();
       } else if (this.state === "over") {
         if (key === "e" && this.stateTime > TUNING.snapGuard) this.advance();
       } else if (this.state === "pat") {
@@ -291,7 +293,7 @@
       this.giveBallTo(this.rb, "handoff");
       // On run plays the back first presses toward the called gap.
       if (this.play.type === "run") this.rb.burst = { y: clamp(MID - this.play.gap, 3, FIELD_W - 3), time: this.play.gap > 4 ? 0.9 : 0.35 };
-      this.message = "Handoff! W/S steer, SHIFT juke, SPACE dive.";
+      this.message = "Handoff! W/S steer, SPACE dive.";
     }
 
     giveBallTo(player, how) {
@@ -314,6 +316,19 @@
       if (this.state !== "live") return null;
       if (this.carrier) return this.carrier;
       return this.ball.state === "qb" ? this.qb : null;
+    }
+
+    // Holding Shift makes the QB scramble: faster legs, shakier throws.
+    isScrambling() {
+      if (this.state !== "live" || !this.keys.has("shift")) return false;
+      return this.carrier ? this.carrier === this.qb : this.ball.state === "qb";
+    }
+
+    // Max yards a throw of `length` can miss by right now (0 when set and steady).
+    throwScatter(length) {
+      const q = this.qb;
+      if (!this.isScrambling() || Math.hypot(q.vx, q.vy) < 1.5) return 0;
+      return TUNING.scrambleBaseError + length * TUNING.scrambleError;
     }
 
     juke() {
@@ -366,7 +381,14 @@
       const aim = this.previewThrow(x, y);
       const len = aim.length;
       if (len < 2) return;
-      const tx = aim.x, ty = aim.y;
+      let tx = aim.x, ty = aim.y;
+      // Throwing on the run: the ball lands somewhere in a circle around the target.
+      const scatter = this.throwScatter(len);
+      if (scatter > 0) {
+        const ang = Math.random() * Math.PI * 2, r = scatter * Math.sqrt(Math.random());
+        tx += Math.cos(ang) * r;
+        ty = clamp(ty + Math.sin(ang) * r, 0.5, FIELD_W - 0.5);
+      }
       const time = this.flightTime(tx, ty);
       this.pass = { sx: qb.x, sy: qb.y, tx, ty, time, t: 0, peak: clamp(0.3 + len * 0.13, 0.5, 7), tipped: new Set(), hawks: [] };
 
@@ -471,8 +493,9 @@
         this.dropback = null;
         const l = Math.hypot(input.x, input.y);
         // Backpedaling is slower than stepping up or sliding.
-        const vx = input.x / l * qb.speed * (input.x < 0 ? 0.65 : 1);
-        drive(qb, vx, input.y / l * qb.speed, dt);
+        const top = qb.speed * (this.isScrambling() ? TUNING.scrambleBoost : 1);
+        const vx = input.x / l * top * (input.x < 0 ? 0.65 : 1);
+        drive(qb, vx, input.y / l * top, dt);
       } else if (this.dropback) {
         seek(qb, this.dropback.x, this.dropback.y, dt, qb.speed * 0.8);
         if (dist(qb, this.dropback) < 0.15) this.dropback = null;
@@ -512,7 +535,8 @@
       p.jukeCooldown = Math.max(0, p.jukeCooldown - dt);
       p.slow = Math.max(0, p.slow - dt);
       p.grace = Math.max(0, p.grace - dt);
-      const speed = p.speed * TUNING.carrierSpeed * (p.slow > 0 ? 0.6 : 1);
+      const speed = p.speed * TUNING.carrierSpeed * (p.slow > 0 ? 0.6 : 1) *
+        (p === this.qb && this.isScrambling() ? TUNING.scrambleBoost : 1);
       if (p.diveTime > 0) {
         p.diveTime -= dt;
         p.vx = p.speed * 1.3; p.vy *= 0.9;
@@ -760,7 +784,7 @@
       this.stats.completions++;
       this.giveBallTo(rec, "catch");
       rec.grace = 0.18;
-      this.message = "CAUGHT! W/S steer, SHIFT juke, SPACE dive.";
+      this.message = "CAUGHT! W/S steer, SPACE dive.";
     }
 
     intercept(def) {
@@ -1023,9 +1047,11 @@
           return hint;
         }
         case "live":
-          if (this.carrier) return "RUNNING:  W/S STEER  •  A SLOW  •  SHIFT JUKE  •  SPACE DIVE";
+          if (this.carrier) return this.carrier === this.qb
+            ? "RUNNING:  W/S STEER  •  A SLOW  •  SHIFT: SCRAMBLE  •  SPACE DIVE"
+            : "RUNNING:  W/S STEER  •  A SLOW  •  SPACE DIVE";
           if (this.ball.state === "air") return "BALL IN THE AIR";
-          return `${this.canHandoff() ? "F: HAND OFF  •  " : ""}MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE IN POCKET`;
+          return `${this.canHandoff() ? "F: HAND OFF  •  " : ""}MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE  •  SHIFT: SCRAMBLE`;
         case "over": return "E: CONTINUE";
         case "pat": return "K: EXTRA POINT  •  E: GO FOR TWO";
         case "kick": return "E: KICK";

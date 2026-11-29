@@ -232,6 +232,14 @@
         c.fillRect(this.sx(x) - 2, this.sy(y) - z * 11 - 2, 4, 4);
       }
       this.drawTarget(a.x, a.y);
+      // Scrambling: show the circle the ball could land in.
+      const scatter = g.throwScatter(a.length);
+      if (scatter > 0) {
+        c.strokeStyle = "rgba(255,200,90,.9)"; c.lineWidth = 2;
+        c.beginPath();
+        c.ellipse(this.sx(a.x), this.sy(a.y), scatter * Math.abs(this.sx(1) - this.sx(0)), scatter * Math.abs(this.sy(1) - this.sy(0)), 0, 0, Math.PI * 2);
+        c.stroke();
+      }
       // Where the mouse is (differs from the target only beyond maximum range).
       c.fillStyle = "#fff";
       const mx = this.sx(g.aim.x), my = this.sy(g.aim.y);
