@@ -12,6 +12,7 @@
   const TUNING = {
     ballSpeed: 30,          // yards per second through the air
     maxThrow: 55,           // yards
+    handoffDelay: 0.4,      // seconds after the snap before the QB hands off on run plays
     snapGuard: 0.25,        // seconds before a new formation accepts a snap
     autoAdvance: 2.4,       // seconds the play result stays on screen
     runoff: 14,             // clock burned between plays after an in-bounds tackle
@@ -234,8 +235,7 @@
         else if (key === "p") this.punt();
         else if (key === "k") this.startKick("fg");
       } else if (this.state === "live") {
-        if (key === "f") this.handoff();
-        else if (key === " ") this.dive();
+        if (key === " ") this.dive();
       } else if (this.state === "over") {
         if (key === "e" && this.stateTime > TUNING.snapGuard) this.advance();
       } else if (this.state === "pat") {
@@ -268,10 +268,11 @@
       this.ball.state = "qb";
       this.qbUnsettled = 0;
       this.wrap = null;
+      this.handoffTimer = TUNING.handoffDelay;
       for (const d of this.defense) d.react = rand(0.1, 0.25);
       if (this.play.type === "run") this.assignRunBlocks();
       else this.setupProtection();
-      this.message = this.play.type === "run" ? "Press F to hand off!" : "Point with the mouse and click to pass.";
+      this.message = this.play.type === "run" ? "Handing off..." : "Point with the mouse and click to pass.";
     }
 
     // Run plays have set assignments so linemen climb to the linebackers.
@@ -459,6 +460,12 @@
       this.updateDefense(dt);
       this.separate();
       this.updateQbBalance(dt);
+
+      // Run plays: the QB hands off on his own once the back reaches him.
+      if (this.play.type === "run" && this.ball.state === "qb" && !this.carrier && !this.wrap) {
+        this.handoffTimer -= dt;
+        if (this.handoffTimer <= 0) this.handoff();
+      }
 
       if (this.ball.state === "qb") { this.ball.x = this.qb.x + 0.5; this.ball.y = this.qb.y; this.ball.z = 1; }
       if (this.ball.state === "air") this.updatePass(dt);
@@ -1102,7 +1109,7 @@
             ? "RUNNING:  W/S STEER  •  A SLOW  •  SHIFT: SCRAMBLE  •  SPACE DIVE"
             : "RUNNING:  W/S STEER  •  A SLOW  •  SPACE DIVE";
           if (this.ball.state === "air") return "BALL IN THE AIR";
-          return `${this.canHandoff() ? "F: HAND OFF  •  " : ""}MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE  •  SHIFT: SCRAMBLE`;
+          return `MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE  •  SHIFT: SCRAMBLE`;
         case "over": return "E: CONTINUE";
         case "pat": return "K: EXTRA POINT  •  E: GO FOR TWO";
         case "kick": return "E: KICK";

@@ -13,7 +13,6 @@ Open `index.html` in a modern browser. No build step or dependencies are require
 | WASD or arrows | Move in the pocket; steer the ball carrier |
 | Mouse | Aim: shows where the ball will go |
 | Click | Throw to exactly that spot (lead receivers yourself) |
-| F | Hand off to the running back |
 | Shift (hold) | QB scramble: faster running, much less accurate throws (any QB movement adds some throw error; plant your feet for a clean throw) |
 | Space | Dive |
 | P | Punt (4th down) |
