@@ -10,12 +10,15 @@
 
   // Gameplay tuning. Change these first when adjusting difficulty.
   const TUNING = {
-    ballSpeed: 24,          // yards per second through the air
+    ballSpeed: 30,          // yards per second through the air
     maxThrow: 55,           // yards
     snapGuard: 0.25,        // seconds before a new formation accepts a snap
     autoAdvance: 2.4,       // seconds the play result stays on screen
     runoff: 14,             // clock burned between plays after an in-bounds tackle
     tackleRadius: 1.0,
+    tackleTime: 0.45,       // seconds from a hit landing until the carrier is actually down
+    tackleDrag: 0.3,        // speed multiplier on a carrier/QB while being wrapped up
+    gangTackleTime: 0.12,   // seconds shaved off the tackle by each extra defender piling on
     carrierSpeed: 0.88,     // ball carriers run a bit slower than open runners
     pursuitSpeed: 1.04,     // defenders get a burst when chasing
     jukeMiss: 0.72,         // chance a defender whiffs on a juking carrier
@@ -264,6 +267,7 @@
       this.playTime = 0;
       this.ball.state = "qb";
       this.qbUnsettled = 0;
+      this.wrap = null;
       for (const d of this.defense) d.react = rand(0.1, 0.25);
       if (this.play.type === "run") this.assignRunBlocks();
       else this.setupProtection();
@@ -288,7 +292,7 @@
     }
 
     canHandoff() {
-      return this.canThrow() && dist(this.qb, this.rb) < 3.6 && this.rb.x < this.ballOn;
+      return !this.wrap && this.canThrow() && dist(this.qb, this.rb) < 3.6 && this.rb.x < this.ballOn;
     }
 
     handoff() {
@@ -304,6 +308,7 @@
       if (this.pocketActive()) this.releasePocket();
       this.dropback = null;
       this.carrier = player;
+      this.wrap = null;
       player.how = how;
       player.jukeTime = 0; player.jukeCooldown = 0; player.diveTime = 0; player.slow = 0; player.grace = 0;
       player.engaged = null; player.stun = 0;
@@ -349,7 +354,7 @@
 
     juke() {
       const p = this.carrier || (this.qb.x > this.ballOn ? this.qb : null);
-      if (!p || p.jukeCooldown > 0 || p.diveTime > 0) return;
+      if (!p || p.jukeCooldown > 0 || p.diveTime > 0 || this.wrap) return;
       let dir = 0;
       if (this.keys.has("w") || this.keys.has("arrowup")) dir = -1;
       if (this.keys.has("s") || this.keys.has("arrowdown")) dir = 1;
@@ -362,7 +367,7 @@
 
     dive() {
       const p = this.controlled();
-      if (!p || p.diveTime > 0) return;
+      if (!p || p.diveTime > 0 || this.wrap) return;
       this.aim = null;
       if (!this.carrier) this.giveBallTo(this.qb, "scramble");
       p.diveTime = 0.32;
@@ -392,7 +397,7 @@
     }
 
     throwBall(x, y) {
-      if (!this.canThrow()) return;
+      if (this.wrap || !this.canThrow()) return;
       const qb = this.qb;
       const aim = this.previewThrow(x, y);
       const len = aim.length;
@@ -464,7 +469,7 @@
       }
       if (this.carrier) {
         this.ball.x = this.carrier.x + 0.4; this.ball.y = this.carrier.y; this.ball.z = 0.8;
-        this.checkCarrier();
+        this.checkCarrier(dt);
       } else if (this.ball.state === "qb") {
         this.checkSack(dt);
       }
@@ -510,7 +515,7 @@
         this.dropback = null;
         const l = Math.hypot(input.x, input.y);
         // Backpedaling is slower than stepping up or sliding.
-        const top = qb.speed * (this.isScrambling() ? TUNING.scrambleBoost : 1);
+        const top = qb.speed * (this.isScrambling() ? TUNING.scrambleBoost : 1) * (this.wrap ? TUNING.tackleDrag : 1);
         const vx = input.x / l * top * (input.x < 0 ? 0.65 : 1);
         drive(qb, vx, input.y / l * top, dt);
       } else if (this.dropback) {
@@ -552,7 +557,7 @@
       p.jukeCooldown = Math.max(0, p.jukeCooldown - dt);
       p.slow = Math.max(0, p.slow - dt);
       p.grace = Math.max(0, p.grace - dt);
-      const speed = p.speed * TUNING.carrierSpeed * (p.slow > 0 ? 0.6 : 1) *
+      const speed = p.speed * TUNING.carrierSpeed * (p.slow > 0 ? 0.6 : 1) * (this.wrap ? TUNING.tackleDrag : 1) *
         (p === this.qb && this.isScrambling() ? TUNING.scrambleBoost : 1);
       if (p.diveTime > 0) {
         p.diveTime -= dt;
@@ -654,6 +659,7 @@
       const pocket = this.pocketActive();
       if (pocket) this.assignPlasters();
       for (const d of this.defense) {
+        if (this.wrap && d === this.wrap.def) continue;   // hanging onto the carrier
         // The pocket moves pass rushers; unblocked ones may still react to a throw.
         if (pocket && d.job === "rush" && (this.ball.state === "qb" || d.engaged)) continue;
         if (d.stun > 0) { d.vx *= 0.85; d.vy *= 0.85; continue; }
@@ -818,11 +824,12 @@
       this.advanceDown(this.ballOn, "INCOMPLETE", reason, false);
     }
 
-    checkCarrier() {
+    checkCarrier(dt) {
       const c = this.carrier;
       if (c.x >= 100) return this.touchdown();
       if (c.y < 0 || c.y > FIELD_W) return this.downed("OUT OF BOUNDS", false);
       if (c.diveTime !== 0 && c.diveTime <= 0) return this.downed("DIVES AHEAD", true);
+      if (this.wrap) return this.updateWrap(dt);
       if (c.grace > 0) return;                  // a beat to secure the catch
       for (const d of this.defense) {
         if (d.stun > 0) continue;
@@ -835,25 +842,52 @@
           this.message = c.jukeTime > 0 ? "Juked him!" : "Broke a tackle!";
           continue;
         }
-        return this.downed("TACKLED", true);
+        return this.startWrap(d, false);
       }
     }
 
     checkSack(dt) {
+      if (this.wrap) return this.updateWrap(dt);
       for (const d of this.defense) {
         // A blocker pushed into the QB's lap still leaves the rusher an arm free.
         if (d.engaged && d.rush && dist(d, this.qb) < 1.9 && Math.random() < 0.8 * dt) {
-          this.carrier = this.qb; this.qb.how = "sack";
-          return this.downed("SACKED!", true);
+          return this.startWrap(d, true);
         }
         if (d.stun > 0 || d.engaged || dist(d, this.qb) > TUNING.tackleRadius) continue;
         if (Math.random() < 0.08) { d.stun = 0.9; this.message = "Escaped the rush!"; continue; }
-        this.carrier = this.qb; this.qb.how = "sack";
-        return this.downed("SACKED!", true);
+        return this.startWrap(d, true);
       }
     }
 
+    // A hit lands: the tackler grabs on and drags the carrier down over TUNING.tackleTime
+    // instead of ending the play on contact. Extra defenders arriving speed it up.
+    startWrap(def, sack) {
+      this.wrap = { def, sack, t: TUNING.tackleTime, helpers: new Set() };
+      this.aim = null;
+      this.message = sack ? "Getting hit!" : "Wrapped up!";
+    }
+
+    updateWrap(dt) {
+      const w = this.wrap, c = w.sack ? this.qb : this.carrier, d = w.def;
+      w.t -= dt;
+      const dx = c.x - d.x, dy = c.y - d.y, l = Math.hypot(dx, dy) || 1;
+      if (l > 0.55) {
+        const m = Math.min(l - 0.55, d.speed * 1.2 * dt);
+        d.x += dx / l * m; d.y += dy / l * m;
+      }
+      d.vx = c.vx * 0.5; d.vy = c.vy * 0.5;
+      for (const o of this.defense) {
+        if (o === d || w.helpers.has(o) || o.stun > 0 || dist(o, c) > TUNING.tackleRadius) continue;
+        w.helpers.add(o); w.t -= TUNING.gangTackleTime;
+      }
+      if (w.t > 0) return;
+      this.wrap = null;
+      if (w.sack) { this.carrier = this.qb; this.qb.how = "sack"; return this.downed("SACKED!", true); }
+      this.downed("TACKLED", true);
+    }
+
     downed(title, inBounds) {
+      this.wrap = null;
       const c = this.carrier;
       if (c === this.qb && c.how !== "sack" && c.x < this.ballOn) { c.how = "sack"; title = "SACKED!"; }
       if (this.conversion) return this.finishConversion(false, "Stopped short.");
