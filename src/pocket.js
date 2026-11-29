@@ -7,12 +7,12 @@
   // Everything that controls how the line play feels.
   const POCKET = {
     dropDepth: 7.4,          // yards behind the line where the QB sets up
-    pushPace: 1.6,           // how fast the rush walks blockers backward
-    wearRate: 0.22,          // extra push per second as the linemen tire
+    pushPace: 2.2,           // how fast the rush walks blockers backward
+    wearRate: 0.35,          // extra push per second as the linemen tire
     beatRate: 0.03,          // chance per second that one rusher cleanly beats his block
     chaseRate: 0.45,         // extra chance per second to disengage when the QB leaves the pocket
     ratingWeight: 0.8,       // how much a talent mismatch matters
-    surge: [-0.35, 2.2],      // push swings between the blocker anchoring and the rusher driving
+    surge: [-0.2, 2.4],      // push swings between the blocker anchoring and the rusher driving
     surgeTime: [0.4, 0.9],
     doubleTeam: 0.65,         // rusher progress multiplier against two blockers
     stuntChance: 0.24,
