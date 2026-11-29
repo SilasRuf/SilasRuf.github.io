@@ -21,7 +21,10 @@
     jukeMiss: 0.72,         // chance a defender whiffs on a juking carrier
     scrambleBoost: 1.28,    // QB speed multiplier while holding Shift (scramble)
     scrambleError: 0.10,    // throw scatter per yard of distance while scrambling
-    scrambleBaseError: 0.8  // extra throw scatter (yards) while scrambling
+    scrambleBaseError: 0.8, // base throw scatter (yards) while scrambling
+    moveError: 0.04,        // throw scatter per yard at a steady walk/jog
+    moveBaseError: 0.25,    // base throw scatter (yards) at a steady walk/jog
+    setFeetTime: 0.4        // seconds for the QB to plant and settle after moving
   };
 
   // speed = top speed (yd/s), accel = how quickly a player can change direction.
@@ -260,6 +263,7 @@
       this.stateTime = 0;
       this.playTime = 0;
       this.ball.state = "qb";
+      this.qbUnsettled = 0;
       for (const d of this.defense) d.react = rand(0.1, 0.25);
       if (this.play.type === "run") this.assignRunBlocks();
       else this.setupProtection();
@@ -324,11 +328,23 @@
       return this.carrier ? this.carrier === this.qb : this.ball.state === "qb";
     }
 
-    // Max yards a throw of `length` can miss by right now (0 when set and steady).
-    throwScatter(length) {
+    // How unsettled the QB is: 0 = feet set, 1 = moving at base speed, ~1.28 = full scramble.
+    // It jumps up with his speed and takes TUNING.setFeetTime to fall back to 0 once he stops.
+    updateQbBalance(dt) {
       const q = this.qb;
-      if (!this.isScrambling() || Math.hypot(q.vx, q.vy) < 1.5) return 0;
-      return TUNING.scrambleBaseError + length * TUNING.scrambleError;
+      if (this.state !== "live" || this.ball.state !== "qb" || this.carrier) { this.qbUnsettled = 0; return; }
+      const now = Math.hypot(q.vx, q.vy) / q.speed;
+      this.qbUnsettled = Math.max(now, (this.qbUnsettled || 0) - dt * TUNING.scrambleBoost / TUNING.setFeetTime);
+    }
+
+    // Max yards a throw of `length` can miss by right now (0 when his feet are set).
+    throwScatter(length) {
+      const L = this.qbUnsettled || 0;
+      if (L < 0.05) return 0;
+      const walk = TUNING.moveBaseError + length * TUNING.moveError;
+      const run = TUNING.scrambleBaseError + length * TUNING.scrambleError;
+      const t = clamp((L - 1) / (TUNING.scrambleBoost - 1), 0, 1);   // 0 at a jog, 1 at a full scramble
+      return (walk + (run - walk) * t) * Math.min(L, 1);
     }
 
     juke() {
@@ -437,6 +453,7 @@
       }
       this.updateDefense(dt);
       this.separate();
+      this.updateQbBalance(dt);
 
       if (this.ball.state === "qb") { this.ball.x = this.qb.x + 0.5; this.ball.y = this.qb.y; this.ball.z = 1; }
       if (this.ball.state === "air") this.updatePass(dt);
