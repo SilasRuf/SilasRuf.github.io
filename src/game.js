@@ -168,7 +168,6 @@
         if (this.checkPeriodEnd()) return;
       }
       this.runningClock = false;
-      this.playIndex = Math.floor(Math.random() * PLAYS.length);
       this.callDefense();     // adaptive: situation + scouting report (ai.js)
       this.buildFormation();
       this.state = "ready";
@@ -251,6 +250,7 @@
       if (this.state === "ready") {
         if (key === "e") this.snap();
         else if (key === "q") this.changePlay();
+        else if (/^[1-9]$/.test(key)) this.selectPlay(+key - 1);
         else if (key === "p") this.punt();
         else if (key === "k") this.startKick("fg");
       } else if (this.state === "live") {
@@ -262,6 +262,9 @@
         else if (key === "e") this.goForTwo();
       } else if (this.state === "kick") {
         if (key === "e" || key === "k" || key === " ") this.strikeKick();
+      } else if (this.state === "defcall") {
+        if (/^[1-9]$/.test(key)) this.chooseDefense(+key - 1);
+        else if (key === "e" && this.stateTime > 0.3) this.chooseDefense(-1);   // let the assistant call it
       } else if (this.state === "drive") {
         if (key === "e" && this.stateTime > 0.5) this.finishOpponentDrive();
       } else if (this.state === "final") {
@@ -276,6 +279,15 @@
       this.playIndex = (this.playIndex + 1) % PLAYS.length;
       this.buildFormation();
       this.message = `Audible: ${this.play.name}.`;
+    }
+
+    // Pick any play from the playbook (keys 1-6). The defense was called before this,
+    // so choosing a play that breaks your tendencies is how you fool it.
+    selectPlay(i) {
+      if (this.state !== "ready" || i < 0 || i >= PLAYS.length || i === this.playIndex) return;
+      this.playIndex = i;
+      this.buildFormation();
+      this.message = `Play call: ${this.play.name}.`;
     }
 
     // The ONLY way a scrimmage play begins.
@@ -1108,7 +1120,8 @@
     }
 
     // You only play offense, so the away team's possession is simulated.
-    startOpponentDrive(start, intro = "") { this.simOpponentDrive(start, intro); }   // play-by-play CPU offense lives in ai.js
+    // The away team has the ball: you call the defense first (ai.js), then the drive plays out.
+    startOpponentDrive(start, intro = "") { this.askDefense(start, intro); }
 
     finishOpponentDrive() {
       if (this.state !== "drive") return;
@@ -1140,7 +1153,7 @@
     getHint() {
       switch (this.state) {
         case "ready": {
-          let hint = "E: SNAP  •  Q: CHANGE PLAY";
+          let hint = "E: SNAP  •  1-6 / Q: PICK PLAY";
           if (this.down === 4 && !this.conversion) hint += "  •  P: PUNT";
           if (this.canKick()) hint += `  •  K: ${this.fieldGoalDistance()}-YD FIELD GOAL`;
           return hint;
@@ -1152,6 +1165,7 @@
           if (this.ball.state === "air") return "BALL IN THE AIR";
           return `MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE  •  SHIFT: SCRAMBLE`;
         case "over": return "E: CONTINUE";
+        case "defcall": return "1-4: CALL YOUR DEFENSE  •  E: LET THE ASSISTANT CALL IT";
         case "pat": return "K: EXTRA POINT  •  E: GO FOR TWO";
         case "kick": return "E: KICK";
         case "drive": return "E: TAKE THE FIELD";
@@ -1160,7 +1174,7 @@
     }
   }
 
-  window.FootballCore = { MID, FIELD_W, clamp, dist, rand, drive, seek, TUNING };
+  window.FootballCore = { PLAYS, MID, FIELD_W, clamp, dist, rand, drive, seek, TUNING };
   window.FootballGame = FootballGame;
   window.FIELD_W = FIELD_W;
 })();

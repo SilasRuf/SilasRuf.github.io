@@ -32,6 +32,14 @@
     "BALANCED":    { blitz: 0.13, man: 0.45, shell2: 0.40, iq: 1.05, note: "disguises and adjusts" }
   };
 
+  // The defensive playbook (base calls only for now). Each call sets what the CPU quarterback sees.
+  const DEF_CALLS = [
+    { name: "COVER 3",   blurb: "zone, three deep",   man: false, blitz: false, shell: 1, box: 7 },
+    { name: "COVER 2",   blurb: "zone, two deep",     man: false, blitz: false, shell: 2, box: 6.5 },
+    { name: "MAN PRESS", blurb: "man, one deep",      man: true,  blitz: false, shell: 1, box: 7 },
+    { name: "BLITZ",     blurb: "man, send extra",    man: true,  blitz: true,  shell: 1, box: 7 }
+  ];
+
   const newScout = () => ({ w: {}, total: 0, throws: 0, hold: 2.2, burn: { box: 0, deep: 0, short: 0, role: 0 }, recent: [] });
 
   const methods = {
@@ -41,7 +49,24 @@
       this.scout = newScout();
       this.opp = { mem: {}, plan: null, stall: 0, drives: 0 };
       this.defCall = { adj: { active: [], label: "" } };
+      this.defChoice = null;
     },
+
+    // ================= YOUR DEFENSE =================
+    askDefense(start, intro) {
+      this.pendingDrive = { start, intro };
+      this.state = "defcall"; this.stateTime = 0;
+      this.message = "AWAY has the ball. Call your defense.";
+    },
+
+    // index -1 = the assistant coordinator picks (situational, like before)
+    chooseDefense(i) {
+      if (this.state !== "defcall" || i >= DEF_CALLS.length) return;
+      this.defChoice = i >= 0 ? DEF_CALLS[i] : null;
+      const { start, intro } = this.pendingDrive;
+      this.simOpponentDrive(start, intro);
+    },
+
 
     // ================= SCOUTING (what the defense has seen you do) =================
     scoutSnap() {
@@ -348,7 +373,7 @@
       this.tickClock(used);
       const display = title === "SAFETY" ? "SAFETY" : title;
       this.drive = { intro, title: display, points: title === "SAFETY" ? 0 : pts, start, used, userStart, plays: log.slice(-6), plan: notes[0] || (this.opp.plan ? this.opp.plan.name : ""),
-                     team: `${T.offName}` };
+                     team: `${T.offName}`, defName: this.defChoice ? this.defChoice.name : "ASSISTANT" };
       this.state = "drive"; this.stateTime = 0;
       this.message = `AWAY drive: ${display}${pts ? ` +${pts}` : ""}.`;
     },
@@ -369,6 +394,8 @@
 
     // What the user's defense shows the CPU quarterback before the snap.
     homeLook(s) {
+      const c = this.defChoice;
+      if (c) return { blitz: c.blitz, box: c.box + (s.toGo <= 2 ? 1 : 0), shell: c.shell, man: c.man, disguise: false, D: this.oppTeam.homeDef };
       const mem = this.opp.mem, runRate = (mem.inside?.n || 0) + (mem.outside?.n || 0) + (mem.draw?.n || 0), passRate = (mem.quick?.n || 0) + (mem.mid?.n || 0) + (mem.deep?.n || 0);
       const passHeavy = passRate > runRate * 1.5 && passRate > 3;
       let blitz = 0.13 + (s.toGo >= 8 && s.down >= 3 ? 0.1 : 0);
@@ -439,11 +466,16 @@
       let pressure = clamp((look.blitz ? 0.42 : 0.24) / o.line * P.pr * (D > 1 ? 1.05 : 0.95), 0.04, 0.75);
       if (read && look.blitz && (call === "quick" || call === "screen")) pressure *= 0.7;   // hot read beats the blitz
       let comp = P.comp * (0.88 + 0.12 * o.qb), intr = P.int * clamp(1.5 - 0.5 * o.qb, 0.7, 1.3), mean = P.mean;
-      if (look.shell === 2 && call === "deep") { comp -= 0.07; mean -= 3; }
-      if (look.shell === 1 && look.man && call === "deep") comp += 0.06;
-      if (look.blitz && call === "screen") mean += 4;
-      if (look.blitz && !look.man && call === "mid") comp += 0.05;
-      if (!look.blitz && !look.man && (call === "quick" || call === "mid")) { mean -= 0.8; comp -= 0.03; }
+      // Each defensive call has a strength and a weakness.
+      const zone = !look.man;
+      if (zone && look.shell === 1) {                                    // Cover 3: great vs deep, soft in the flats
+        if (call === "deep") { comp -= 0.07; mean -= 2.5; } else if (call === "quick") { comp += 0.06; mean += 0.9; }
+      } else if (zone) {                                                 // Cover 2: holes in the middle, safe on the sides
+        if (call === "deep") { comp -= 0.06; mean -= 2.5; } else if (call === "mid") { comp += 0.03; mean += 0.6; } else if (call === "quick") comp -= 0.05;
+      } else if (!look.blitz) {                                          // Man press: wins quick throws, beaten by crossers and shots
+        if (call === "quick") comp -= 0.04; else if (call === "mid") { comp += 0.04; mean += 0.6; } else if (call === "deep") comp += 0.05;
+      }
+      if (look.blitz) { if (call === "quick") { comp += 0.02; mean += 0.6; } if (call === "screen") mean += 4; if (call === "deep") comp += 0.02; }
       const pressured = chance(pressure);
       res.sec = hurry ? rand(3, 4.5) : kill ? rand(5.5, 7) : rand(5, 6.5);
       if (pressured) {
@@ -497,6 +529,6 @@
     }
   };
 
-  window.FootballAI = AI;
+  window.FootballAI = AI; AI.DEF_CALLS = DEF_CALLS;
   Object.assign(window.FootballGame.prototype, methods);
 })();

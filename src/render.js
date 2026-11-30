@@ -265,6 +265,17 @@
         this.panel(mid - 185, 6, 370, 50);
         this.text(`${g.play.name} (${g.play.type.toUpperCase()})`, mid, 28, 17, green);
         this.text(label, mid, 46, 12);
+        this.drawPlaybook();
+      } else if (g.state === "defcall") {
+        const calls = window.FootballAI.DEF_CALLS, top = 120;
+        this.panel(mid - 250, top, 500, 74 + calls.length * 44);
+        this.text("AWAY POSSESSION", mid, top + 28, 14, "#ffd83d");
+        this.text("CALL YOUR DEFENSE", mid, top + 54, 20, green);
+        calls.forEach((c, i) => {
+          this.text(`${i + 1}  ${c.name}`, mid - 70, top + 94 + i * 44, 16);
+          this.text(c.blurb, mid + 90, top + 94 + i * 44, 12, "#cfd8c0");
+        });
+        this.text("E: let the assistant call it", mid, top + 70 + calls.length * 44, 12, green);
       } else if (g.state === "over") {
         this.panel(mid - 200, 60, 400, 76);
         this.text(g.result.title, mid, 92, 24, green);
@@ -282,7 +293,7 @@
         if (d.intro) this.text(d.intro, mid, top + 24, 13, "#ffd83d");
         this.text(`AWAY POSSESSION  •  ${d.team || ""}`, mid, top + 48, 13);
         this.text(d.title + (d.points ? `  +${d.points}` : ""), mid, top + 82, 26, d.points ? "#ff8a7d" : green);
-        this.text(`Started at their ${d.start}  •  ${d.used}s off the clock`, mid, top + 106, 12);
+        this.text(`Started at their ${d.start}  •  ${d.used}s off the clock  •  Your D: ${d.defName || "-"}`, mid, top + 106, 12);
         plays.forEach((line, i) => this.text(line, mid, top + 130 + i * 17, 11));
         if (d.plan) this.text(d.plan, mid, top + 134 + plays.length * 17, 12, "#ffd83d");
         this.text(`HOME ${g.score}  —  ${g.awayScore} AWAY`, mid, top + 156 + plays.length * 17, 15);
@@ -297,6 +308,19 @@
         this.text(`Rushing: ${s.rushYards} yds`, mid, 314, 13);
         this.text("Press E for a new game", mid, 345, 13, green);
       }
+    }
+
+    // Playbook strip along the bottom: press 1-6 (or Q) to change the play before the snap.
+    drawPlaybook() {
+      const c = this.ctx, g = this.game, plays = window.FootballCore.PLAYS, n = plays.length;
+      const bw = 112, gap = 8, x0 = (W - (n * bw + (n - 1) * gap)) / 2, y = H - 58;
+      plays.forEach((p, i) => {
+        const x = x0 + i * (bw + gap), on = i === g.playIndex;
+        c.fillStyle = on ? "rgba(184,237,117,.92)" : "rgba(5,12,8,.84)"; c.fillRect(x, y, bw, 46);
+        c.strokeStyle = "#b8ed75"; c.lineWidth = 2; c.strokeRect(x, y, bw, 46);
+        this.text(`${i + 1}  ${p.name}`, x + bw / 2, y + 20, 11, on ? "#0b1a10" : "#f3f5e9");
+        this.text(p.type.toUpperCase(), x + bw / 2, y + 37, 10, on ? "#0b1a10" : "#9fb58a");
+      });
     }
 
     drawKick() {

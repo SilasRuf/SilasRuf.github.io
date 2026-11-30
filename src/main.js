@@ -74,7 +74,7 @@
     setText("clock", `${Math.floor(game.clock / 60)}:${String(game.clock % 60).padStart(2, "0")}`);
     setText("quarter", `Q${game.quarter}`);
     el("progress").style.width = `${Math.min(100, game.ballOn)}%`;
-    button.disabled = !["over", "drive", "final"].includes(game.state);
+    button.disabled = !["over", "defcall", "drive", "final"].includes(game.state);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

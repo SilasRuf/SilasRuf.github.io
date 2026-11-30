@@ -9,7 +9,8 @@ Open `index.html` in a modern browser. No build step or dependencies are require
 | Input | Action |
 | --- | --- |
 | E | Snap the ball / continue |
-| Q | Change the play before the snap |
+| 1–6 | Pick a play from the playbook before the snap (Q still cycles) |
+| 1–4 | On defense: call your coverage (E lets the assistant call it) |
 | WASD or arrows | Move in the pocket; steer the ball carrier |
 | Mouse | Aim: shows where the ball will go |
 | Click | Throw to exactly that spot (lead receivers yourself) |
@@ -35,6 +36,11 @@ Open `index.html` in a modern browser. No build step or dependencies are require
 - **CPU offense**: away drives are now played out play by play (shown on the drive card). Five offensive and four defensive team identities are rolled each game. Playcalling depends on down/distance, field position, score and clock (hurry-up, clock-killing, 4th-down choices, two-point tries). The CPU QB reads the defense's look (blitz, box, shell, man/zone), audibles, throws away under pressure, adapts to what is working, and changes plan after stalled drives.
 - **Throw reactions**: when you throw, non-target receivers (after a short, staggered delay) leave their routes to block the defenders closing on the catch, and every defender who can't reach the ball rallies toward the landing spot. Catch odds were raised (`catchClean/Stretch/Contested` in `TUNING`) so far fewer throws are lost to drops and break-ups.
 - Tuning: `AI` at the top of `src/ai.js`.
+
+## Playcalling and defense (groundwork)
+- **Playbook**: the six base plays sit in a strip at the bottom of the screen. Press 1–6 (or Q) before the snap. The defense is called *before* you choose, so picking a play that breaks your tendencies is how you beat its adjustments.
+- **Your defense**: when the away team gets the ball you call a base defense — COVER 3, COVER 2, MAN PRESS or BLITZ (`DEF_CALLS` in `src/ai.js`). It feeds the play-by-play CPU offense, whose quarterback reads it and audibles; each call has a strength and a weakness. Press E to let the assistant coordinator call it.
+- Next steps: playable defensive snaps using the same calls, more plays per category, formations.
 
 ## Where to change things
 - `src/pocket.js`: `POCKET` (line-play tuning), `SET_POINTS` (pocket shape), `MOVES` (pass-rush moves)
