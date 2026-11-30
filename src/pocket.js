@@ -7,14 +7,16 @@
   // Everything that controls how the line play feels.
   const POCKET = {
     dropDepth: 7.4,          // yards behind the line where the QB sets up
-    pushPace: 3.1,           // how fast the rush walks blockers backward
+    pushPace: 3.2,           // how fast the rush walks blockers backward
     wearRate: 0.48,          // extra push per second as the linemen tire
     beatRate: 0.012,         // chance per second that one rusher powers straight through
     moveEvery: [0.55, 1.1],  // seconds between a rusher's attempts to get around
     moveTime: [0.45, 0.65],  // how long one side-to-side attempt lasts
     moveSpeed: 2.1,          // how fast the rusher works sideways (yd/s)
-    aroundChance: 0.09,      // chance that an attempt gets around the blocker
+    aroundChance: 0.11,      // chance that an attempt gets around the blocker
     winGap: 0.85,            // sideways yards a rusher needs to clear the blocker's shoulder
+    earliestWin: 0.9,        // seconds after the snap before anyone can get around
+    playPace: [0.7, 1.25],   // each snap rolls a push speed, so some pockets last longer
     chaseRate: 0.45,         // extra chance per second to disengage when the QB leaves the pocket
     ratingWeight: 0.8,       // how much a talent mismatch matters
     surge: [-0.2, 2.4],      // push swings between the blocker anchoring and the rusher driving
@@ -60,6 +62,7 @@
       this.dropSpot = { x: Math.max(-8.5, this.ballOn - POCKET.dropDepth), y: MID };
       this.dropback = { ...this.dropSpot };          // cleared once you move the QB
 
+      this.pace = rand(...POCKET.playPace);
       line.forEach((o, i) => { o.slot = i; o.mark = null; o.helping = null; o.confused = 0; o.beaten = 0; });
       const front = rushers.filter(d => d.pos === "DL").sort((a, b) => a.y - b.y);
       [line[0], line[1], line[3], line[4]].forEach((o, i) => { o.mark = front[i] || null; });
@@ -303,7 +306,7 @@
       else if (!r.edge && r.lean && Math.random() < 0.65) side = -r.lean;   // fake one way, go the other
       r.lean = side;
       const late = Math.max(0, this.playTime - 3) * 0.05;
-      const odds = this.playTime < 1.3 ? 0
+      const odds = this.playTime < POCKET.earliestWin ? 0
         : (POCKET.aroundChance * clamp(1 + edge * 2, 0.4, 1.8) + late) * (helper ? 0.25 : 1);
       const wins = Math.random() < odds;
       const time = rand(...POCKET.moveTime);
@@ -339,7 +342,7 @@
       }
 
       const move = MOVES[r.move];
-      const strength = clamp(1 + edge, 0.55, 1.5) * POCKET.pushPace;
+      const strength = clamp(1 + edge, 0.55, 1.5) * POCKET.pushPace * this.pace;
       const wear = 1 + clamp((this.playTime - 1.5) * POCKET.wearRate, 0, 0.9);
       let push = move.push * strength * wear * r.surge;
       let rim = move.rim * strength * (0.6 + 0.4 * Math.max(0, r.surge));

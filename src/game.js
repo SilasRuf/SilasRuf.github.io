@@ -28,7 +28,26 @@
     scrambleBaseError: 0.8, // base throw scatter (yards) while scrambling
     moveError: 0.04,        // throw scatter per yard at a steady walk/jog
     moveBaseError: 0.25,    // base throw scatter (yards) at a steady walk/jog
-    setFeetTime: 0.4        // seconds for the QB to plant and settle after moving
+    setFeetTime: 0.4,       // seconds for the QB to plant and settle after moving
+    // Catching. "Depth" is how far past the line of scrimmage the ball comes down.
+    catchClean: 0.92,       // wide open, ball right on him
+    catchStretch: 0.71,     // wide open, but he has to reach for it
+    catchContested: 0.34,   // evenly contested with a defender
+    deepFrom: 5,            // throws start getting harder past this depth...
+    deepFull: 28,           // ...and are as hard as they get here
+    deepOpenPenalty: 0.22,  // share of open catches lost on the deepest balls
+    deepContestPenalty: 0.21,// contested catch odds lost on the deepest balls
+    deepContestReach: 1.0,  // extra yards a defender can play a ball that hangs in the air
+    // Running. Each handoff rolls how the blocking turns out.
+    runStuffChance: 0.16,   // a front defender gets through clean
+    runCreaseChance: 0.2,   // the hole opens up and the back seven is slow to fill it
+    creaseDelay: [0.6, 1.3],// extra seconds the back seven is fooled when it does
+    openFieldMiss: 0.14,    // extra chance a defensive back whiffs on a runner
+    runRead: [0.2, 0.65],   // seconds the back seven needs to read a handoff
+    runHold: [0.6, 3.0],    // seconds a lineman holds a run block
+    climbHold: 0.45,        // linemen who climb to a linebacker don't hold him as long
+    openFieldBoost: 0.1,   // extra carrier speed once he has daylight
+    openFieldRange: 6       // yards of clear space ahead that counts as daylight
   };
 
   // speed = top speed (yd/s), accel = how quickly a player can change direction.
@@ -270,7 +289,8 @@
       this.wrap = null;
       this.handoffTimer = TUNING.handoffDelay;
       for (const d of this.defense) d.react = rand(0.1, 0.25);
-      if (this.play.type === "run") this.assignRunBlocks();
+      this.crease = false;
+      if (this.play.type === "run") { this.assignRunBlocks(); this.rollRunBlocking(); }
       else this.setupProtection();
       this.message = this.play.type === "run" ? "Handing off..." : "Point with the mouse and click to pass.";
     }
@@ -286,6 +306,20 @@
       if (this.play.gap > 4) { lg.mark = will; c.mark = dt1; }
       // A tight end with nobody close enough would otherwise ignore his assignment.
       if (dist(te, ss) < dist(te, mike)) te.mark = ss;
+    }
+
+    // Not every run is blocked the same: sometimes a defender knifes through,
+    // sometimes the hole is wide open.
+    rollRunBlocking() {
+      const roll = Math.random(), lane = MID - this.play.gap;
+      if (roll < TUNING.runStuffChance) {
+        const near = this.defense
+          .filter(d => d.pos === "DL" || d.pos === "LB")
+          .sort((a, b) => Math.abs(a.y - lane) - Math.abs(b.y - lane));
+        const free = near[Math.floor(Math.random() * 2)];
+        free.shoot = true; free.immune = 2.5; free.react = 0;
+        for (const o of this.offense) if (o.mark === free) o.mark = null;
+      } else if (roll < TUNING.runStuffChance + TUNING.runCreaseChance) this.crease = true;
     }
 
     canThrow() {
@@ -312,12 +346,13 @@
       this.wrap = null;
       player.how = how;
       player.jukeTime = 0; player.jukeCooldown = 0; player.diveTime = 0; player.slow = 0; player.grace = 0;
-      player.engaged = null; player.stun = 0;
+      player.engaged = null; player.stun = 0; player.open = 0;
       this.ball.state = "carried";
       // Handoffs fool the back seven for a moment longer than catches do.
       for (const d of this.defense) {
-        const delay = how === "handoff" ? rand(0.4, 0.75) : rand(0.1, 0.32);
-        d.react = Math.max(d.react, d.pos === "DL" ? 0.1 : delay);
+        let delay = how === "handoff" ? rand(...TUNING.runRead) : rand(0.1, 0.32);
+        if (how === "handoff" && this.crease) delay += rand(...TUNING.creaseDelay);
+        d.react = d.shoot ? 0 : Math.max(d.react, d.pos === "DL" ? 0.1 : delay);
       }
     }
 
@@ -566,6 +601,11 @@
       p.grace = Math.max(0, p.grace - dt);
       const speed = p.speed * TUNING.carrierSpeed * (p.slow > 0 ? 0.6 : 1) * (this.wrap ? TUNING.tackleDrag : 1) *
         (p === this.qb && this.isScrambling() ? TUNING.scrambleBoost : 1);
+      // With nobody in front of him, a carrier hits another gear.
+      const daylight = p.x > this.ballOn + 3 && !this.defense.some(d => d.stun <= 0 && !d.engaged &&
+        d.x > p.x - 0.5 && dist(d, p) < TUNING.openFieldRange);
+      p.open = clamp((p.open || 0) + (daylight ? dt * 1.8 : -dt * 2.5), 0, 1);
+      const gear = 1 + TUNING.openFieldBoost * p.open;
       if (p.diveTime > 0) {
         p.diveTime -= dt;
         p.vx = p.speed * 1.3; p.vy *= 0.9;
@@ -590,7 +630,7 @@
         p.step += speed * dt;
         return;
       }
-      drive(p, vx * speed, vy * speed, dt);
+      drive(p, vx * speed * gear, vy * speed * gear, dt);
     }
 
     // Blockers pick a defender, get in the way, and eventually get beaten.
@@ -644,7 +684,8 @@
             // How long this block holds, in seconds.
             const running = runner && runner.how === "handoff";
             const hold = o.pos === "OL"
-              ? (running ? rand(0.9, 2.4) : rand(1.4, 4.2))
+              ? (running ? rand(...TUNING.runHold) * (this.crease ? 1.6 : target.pos === "LB" ? TUNING.climbHold : 1)
+                : rand(1.4, 4.2))
               : (running ? rand(0.5, 1.5) : rand(0.2, 0.8));
             target.engageTime = hold;
           }
@@ -725,6 +766,8 @@
     // Pass rushers go for the ball. Everyone else stays in coverage until
     // someone actually crosses the line of scrimmage or the ball is thrown.
     assignmentMove(d, dt) {
+      // A defender who shot his gap heads straight into the backfield.
+      if (d.shoot && !this.carrier && this.ball.state === "qb") return seek(d, this.rb.x, this.rb.y, dt, d.speed, false);
       if (d.job === "rush") {
         if (d.react > 0 && this.playTime < 0.3) return;
         return seek(d, this.qb.x, this.qb.y, dt, d.speed, false);
@@ -794,17 +837,25 @@
       if (spot.y < 0 || spot.y > FIELD_W || spot.x > 110 || spot.x < -10) return this.incomplete("Pass sails out of bounds.");
       const rec = this.nearest(this.receivers, spot), def = this.nearest(this.defense, spot);
       const rd = dist(rec, spot), dd = dist(def, spot);
-      const receiverThere = rd < 1.8, defenderThere = dd < 1.5 && def.stun <= 0;
+      // Deep balls are harder to haul in, and give defenders time to get a hand on them.
+      const depth = spot.x - this.ballOn;
+      const deep = clamp((depth - TUNING.deepFrom) / (TUNING.deepFull - TUNING.deepFrom), 0, 1);
+      const receiverThere = rd < 1.8;
+      const defenderThere = dd < 1.5 + deep * TUNING.deepContestReach && def.stun <= 0;
       const roll = Math.random();
-      if (receiverThere && !defenderThere) return roll < (rd < 1.1 ? 0.96 : 0.82) ? this.catchPass(rec) : this.incomplete("Dropped!");
+      if (receiverThere && !defenderThere) {
+        const odds = (rd < 1.1 ? TUNING.catchClean : TUNING.catchStretch) * (1 - deep * TUNING.deepOpenPenalty);
+        if (roll < odds) return this.catchPass(rec);
+        return this.incomplete(deep > 0.4 ? "Off his fingertips!" : "Dropped!");
+      }
       if (receiverThere && defenderThere) {
         const edge = dd - rd;                       // positive = receiver has position
-        const catchOdds = clamp(0.5 + edge * 0.35, 0.18, 0.82);
+        const catchOdds = clamp(TUNING.catchContested + edge * 0.28 - deep * TUNING.deepContestPenalty, 0.1, 0.8);
         if (roll < catchOdds) return this.catchPass(rec);
-        if (roll > 1 - clamp(0.1 - edge * 0.14, 0.03, 0.22)) return this.intercept(def);
+        if (roll > 1 - clamp(0.07 - edge * 0.09, 0.015, 0.16)) return this.intercept(def);
         return this.incomplete("Broken up!");
       }
-      if (defenderThere) return roll < (dd < 0.9 ? 0.6 : 0.3) ? this.intercept(def) : this.incomplete("Knocked away.");
+      if (defenderThere) return roll < (dd < 0.9 ? 0.46 : 0.21) ? this.intercept(def) : this.incomplete("Knocked away.");
       return this.incomplete("Incomplete pass.");
     }
 
@@ -843,9 +894,11 @@
         const reach = d.engaged ? 0.6 : TUNING.tackleRadius;
         if (dist(d, c) > reach) continue;
         if (c.diveTime > 0) return this.downed("TACKLED", true);
-        const miss = c.jukeTime > 0 ? TUNING.jukeMiss : d.engaged ? 0.75 : c === this.qb ? 0.05 : 0.13;
+        const deepMan = c.how === "handoff" && (d.pos === "S" || d.pos === "CB");
+        const miss = c.jukeTime > 0 ? TUNING.jukeMiss : d.engaged ? 0.75 : c === this.qb ? 0.05
+          : 0.13 + (deepMan ? TUNING.openFieldMiss : 0);
         if (Math.random() < miss) {
-          d.stun = 0.95; d.engaged = null; c.slow = c.jukeTime > 0 ? 0 : 0.3;
+          d.stun = 0.95; d.engaged = null; c.slow = c.jukeTime > 0 || (deepMan && this.crease) ? 0 : 0.3;
           this.message = c.jukeTime > 0 ? "Juked him!" : "Broke a tackle!";
           continue;
         }
