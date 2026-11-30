@@ -27,11 +27,18 @@ Open `index.html` in a modern browser. No build step or dependencies are require
 - Automatic dropback, scramble drill, QB scramble button, pursuit, dives, broken tackles
 - Incompletions, interceptions, sacks, safeties, turnover on downs
 - Punts, field goals, extra points, two-point tries
-- Four 2:00 quarters; the away team's possessions are simulated
+- Four 2:00 quarters; the away team's possessions are simulated play by play
+
+## Football AI (build 9, `src/ai.js`)
+- **Adaptive defense**: the defense keeps a decaying scouting report (run/pass, depth, target, route, repeated plays, how long you hold the ball). From it, it stacks the box against the run, sinks safeties against deep shots, presses and sits on quick throws, brackets your favorite receiver, and keys on a play you repeat. Situation (down, distance, red zone, score, clock) shapes every call. Adjustments are capped (`AI.maxAdapt`), sometimes ignored (`AI.mixup`), and fade if you burn them, so changing your tendencies (or using Q to audible) punishes the defense.
+- **Individual defenders**: each jersey gets per-game awareness, tackling, ball skills and speed. Awareness drives route anticipation, hip-turn delays on breaks, reaction to the ball, pursuit angles and angle errors; tackling skill and the runner's cut drive missed tackles.
+- **CPU offense**: away drives are now played out play by play (shown on the drive card). Five offensive and four defensive team identities are rolled each game. Playcalling depends on down/distance, field position, score and clock (hurry-up, clock-killing, 4th-down choices, two-point tries). The CPU QB reads the defense's look (blitz, box, shell, man/zone), audibles, throws away under pressure, adapts to what is working, and changes plan after stalled drives.
+- Tuning: `AI` at the top of `src/ai.js`.
 
 ## Where to change things
 - `src/pocket.js`: `POCKET` (line-play tuning), `SET_POINTS` (pocket shape), `MOVES` (pass-rush moves)
 - `src/game.js`: `TUNING`, `ATTRS` (player speed), `ROUTES`, `PLAYS`, coverage
+- `src/ai.js`: `AI` tuning, `OFF`/`DEF` team identities, scouting, defensive calls, CPU drive simulation
 - `src/render.js`: drawing and camera
 - `src/main.js`: input and HUD
 

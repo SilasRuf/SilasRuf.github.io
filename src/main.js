@@ -69,6 +69,7 @@
     setText("down", game.getDownText());
     setText("yard", game.getYardText());
     setText("status", game.message);
+    setText("scout", game.getScoutText());
     setText("hint", game.getHint());
     setText("clock", `${Math.floor(game.clock / 60)}:${String(game.clock % 60).padStart(2, "0")}`);
     setText("quarter", `Q${game.quarter}`);

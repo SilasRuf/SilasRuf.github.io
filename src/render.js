@@ -276,14 +276,17 @@
         this.text("E: go for two (+2)", mid, 280);
       } else if (g.state === "kick") this.drawKick();
       else if (g.state === "drive") {
-        const d = g.drive;
-        this.panel(mid - 230, 155, 460, 210);
-        if (d.intro) this.text(d.intro, mid, 182, 13, "#ffd83d");
-        this.text("AWAY POSSESSION", mid, 212, 14);
-        this.text(d.title + (d.points ? `  +${d.points}` : ""), mid, 252, 26, d.points ? "#ff8a7d" : green);
-        this.text(`Started at their ${d.start}  •  ${d.used}s off the clock`, mid, 284, 12);
-        this.text(`HOME ${g.score}  —  ${g.awayScore} AWAY`, mid, 314, 16);
-        this.text("Press E to take the field", mid, 345, 13, green);
+        const d = g.drive, plays = d.plays || [];
+        const top = 70, h = 190 + plays.length * 17;
+        this.panel(mid - 260, top, 520, h);
+        if (d.intro) this.text(d.intro, mid, top + 24, 13, "#ffd83d");
+        this.text(`AWAY POSSESSION  •  ${d.team || ""}`, mid, top + 48, 13);
+        this.text(d.title + (d.points ? `  +${d.points}` : ""), mid, top + 82, 26, d.points ? "#ff8a7d" : green);
+        this.text(`Started at their ${d.start}  •  ${d.used}s off the clock`, mid, top + 106, 12);
+        plays.forEach((line, i) => this.text(line, mid, top + 130 + i * 17, 11));
+        if (d.plan) this.text(d.plan, mid, top + 134 + plays.length * 17, 12, "#ffd83d");
+        this.text(`HOME ${g.score}  —  ${g.awayScore} AWAY`, mid, top + 156 + plays.length * 17, 15);
+        this.text("Press E to take the field", mid, top + 178 + plays.length * 17, 13, green);
       } else if (g.state === "final") {
         const s = g.stats;
         this.panel(mid - 230, 150, 460, 220);

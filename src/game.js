@@ -157,6 +157,7 @@
       this.playIndex = 0;
       this.ratings = {};
       this.stats = { passYards: 0, rushYards: 0, completions: 0, attempts: 0 };
+      this.initAI();
       this.lineUp(false);
     }
 
@@ -168,8 +169,7 @@
       }
       this.runningClock = false;
       this.playIndex = Math.floor(Math.random() * PLAYS.length);
-      this.coverage = Math.random() < 0.55 ? "man" : "zone";
-      this.blitz = Math.random() < 0.14;
+      this.callDefense();     // adaptive: situation + scouting report (ai.js)
       this.buildFormation();
       this.state = "ready";
       this.stateTime = 0;
@@ -217,7 +217,7 @@
         zone(nickel, 6, 12); zone(ss, 6, FIELD_W - 13);
         zone(will, 7, C - 5); zone(mike, 7, C + 5);
       }
-      if (this.blitz) { mike.job = "rush"; }
+      this.applyDefenseCall();
 
       this.players = [...this.offense, ...this.defense];
       this.ball = { x: los, y: C, z: 0, state: "snap" };
@@ -284,6 +284,7 @@
       this.state = "live";
       this.stateTime = 0;
       this.playTime = 0;
+      this.scoutSnap();
       this.ball.state = "qb";
       this.qbUnsettled = 0;
       this.wrap = null;
@@ -312,14 +313,15 @@
     // sometimes the hole is wide open.
     rollRunBlocking() {
       const roll = Math.random(), lane = MID - this.play.gap;
-      if (roll < TUNING.runStuffChance) {
+      const stuff = TUNING.runStuffChance + (this.defCall.adj.box || 0) * 0.09;
+      if (roll < stuff) {
         const near = this.defense
           .filter(d => d.pos === "DL" || d.pos === "LB")
           .sort((a, b) => Math.abs(a.y - lane) - Math.abs(b.y - lane));
         const free = near[Math.floor(Math.random() * 2)];
         free.shoot = true; free.immune = 2.5; free.react = 0;
         for (const o of this.offense) if (o.mark === free) o.mark = null;
-      } else if (roll < TUNING.runStuffChance + TUNING.runCreaseChance) this.crease = true;
+      } else if (roll < stuff + TUNING.runCreaseChance * (1 - (this.defCall.adj.box || 0) * 0.5)) this.crease = true;
     }
 
     canThrow() {
@@ -461,7 +463,8 @@
       this.ball.state = "air";
       this.aim = null;
       this.stats.attempts++;
-      for (const d of this.defense) d.ballReact = rand(0.28, 0.55) + (d.job === "man" ? 0.1 : 0);
+      for (const d of this.defense) d.ballReact = (rand(0.28, 0.55) + (d.job === "man" ? 0.1 : 0)) * this.reactScale(d);
+      this.scoutThrow();
       this.message = "Pass in the air!";
     }
 
@@ -730,10 +733,7 @@
         }
         if (runner) {
           if (d.react > 0) { this.assignmentMove(d, dt); continue; }
-          // Take an angle: aim where the runner is heading, not where they are.
-          const speed = d.speed * TUNING.pursuitSpeed;
-          const lead = interceptTime(d, runner, speed);
-          seek(d, runner.x + runner.vx * lead, clamp(runner.y + runner.vy * lead, 0, FIELD_W), dt, speed, false);
+          this.pursue(d, runner, dt);
           continue;
         }
         if (this.ball.state === "air") {
@@ -776,10 +776,13 @@
         const m = d.mark;
         // Cushion closes as the play develops.
         const cushion = Math.max(0.2, d.cushion - this.playTime * 1.2);
-        let tx = m.x + m.vx * 0.12 + cushion, ty = m.y + m.vy * 0.1;
+        const lead = this.manAim(d, m);
+        let tx = lead.x + cushion, ty = lead.y;
         if (m.x < this.ballOn - 1) tx = Math.max(this.ballOn + 4, tx);   // don't chase into the backfield
+        if (d.hip > 0) { d.hip -= dt; return seek(d, tx, ty, dt, d.speed * 0.35, false); }   // beaten on the break
         return seek(d, tx, ty, dt, d.speed, false);
       }
+      if (d.lock && this.playTime > 0.4) return seek(d, d.lock.x + d.lock.vx * 0.15 + 0.9, d.lock.y + d.lock.vy * 0.15, dt, d.speed * 0.95, false);
       if (d.plaster) {
         const m = d.plaster;
         return seek(d, m.x + m.vx * 0.15 + 0.8, m.y + m.vy * 0.15, dt, d.speed * 0.95, false);
@@ -850,12 +853,12 @@
       }
       if (receiverThere && defenderThere) {
         const edge = dd - rd;                       // positive = receiver has position
-        const catchOdds = clamp(TUNING.catchContested + edge * 0.28 - deep * TUNING.deepContestPenalty, 0.1, 0.8);
+        const catchOdds = clamp(TUNING.catchContested + edge * 0.28 - deep * TUNING.deepContestPenalty - (def.sk.ball - 1) * 0.14, 0.1, 0.8);
         if (roll < catchOdds) return this.catchPass(rec);
-        if (roll > 1 - clamp(0.07 - edge * 0.09, 0.015, 0.16)) return this.intercept(def);
+        if (roll > 1 - clamp((0.07 - edge * 0.09) * def.sk.ball, 0.015, 0.18)) return this.intercept(def);
         return this.incomplete("Broken up!");
       }
-      if (defenderThere) return roll < (dd < 0.9 ? 0.46 : 0.21) ? this.intercept(def) : this.incomplete("Knocked away.");
+      if (defenderThere) return roll < (dd < 0.9 ? 0.46 : 0.21) * def.sk.ball ? this.intercept(def) : this.incomplete("Knocked away.");
       return this.incomplete("Incomplete pass.");
     }
 
@@ -897,7 +900,7 @@
         const deepMan = c.how === "handoff" && (d.pos === "S" || d.pos === "CB");
         const miss = c.jukeTime > 0 ? TUNING.jukeMiss : d.engaged ? 0.75 : c === this.qb ? 0.05
           : 0.13 + (deepMan ? TUNING.openFieldMiss : 0);
-        if (Math.random() < miss) {
+        if (Math.random() < (c === this.qb ? miss : this.tackleMiss(d, c, miss))) {
           d.stun = 0.95; d.engaged = null; c.slow = c.jukeTime > 0 || (deepMan && this.crease) ? 0 : 0.3;
           this.message = c.jukeTime > 0 ? "Juked him!" : "Broke a tackle!";
           continue;
@@ -964,6 +967,7 @@
     }
 
     advanceDown(spot, title, detail, clockRuns) {
+      this.scoutResult(spot - this.ballOn);
       if (spot >= this.firstDownAt) {
         this.down = 1; this.ballOn = spot; this.firstDownAt = Math.min(100, spot + 10);
         return this.finish(title, `${detail} FIRST DOWN!`, { type: "play" }, clockRuns);
@@ -980,6 +984,7 @@
       this.ball.state = "carried";
       if (this.conversion) return this.finishConversion(true, "Two-point conversion is good!");
       const gain = 100 - this.ballOn;
+      this.scoutResult(gain);
       if (c.how === "catch") this.stats.passYards += gain; else this.stats.rushYards += gain;
       this.score += 6;
       this.finish("TOUCHDOWN!", `#${c.num} takes it in. +6`, { type: "pat" });
@@ -1101,26 +1106,7 @@
     }
 
     // You only play offense, so the away team's possession is simulated.
-    startOpponentDrive(start, intro = "") {
-      const seconds = Math.round(rand(22, 50));
-      const timeLeft = this.clock + (this.quarter === 1 || this.quarter === 3 ? QUARTER_SECONDS : 0);
-      const used = Math.min(seconds, timeLeft);
-      const timeFactor = used / seconds;           // short on time = fewer points
-      const tdOdds = (0.14 + start / 100 * 0.4) * timeFactor;
-      const fgOdds = 0.2 * timeFactor;
-      const roll = Math.random();
-      let title, points = 0, userStart = 25;
-      if (roll < tdOdds) { title = "TOUCHDOWN"; points = 7; }
-      else if (roll < tdOdds + fgOdds) { title = "FIELD GOAL"; points = 3; }
-      else if (used < seconds) { title = "TIME EXPIRES"; }
-      else if (roll > 0.9) { title = "TURNOVER"; userStart = Math.round(rand(30, 55)); }
-      else { title = "PUNT"; userStart = Math.round(rand(12, 35)); }
-      this.awayScore += points;
-      this.tickClock(used);
-      this.drive = { intro, title, points, start, used, userStart };
-      this.state = "drive"; this.stateTime = 0;
-      this.message = `AWAY drive: ${title}${points ? ` +${points}` : ""}.`;
-    }
+    startOpponentDrive(start, intro = "") { this.simOpponentDrive(start, intro); }   // play-by-play CPU offense lives in ai.js
 
     finishOpponentDrive() {
       if (this.state !== "drive") return;
@@ -1172,7 +1158,7 @@
     }
   }
 
-  window.FootballCore = { MID, FIELD_W, clamp, dist, rand, drive, seek };
+  window.FootballCore = { MID, FIELD_W, clamp, dist, rand, drive, seek, TUNING };
   window.FootballGame = FootballGame;
   window.FIELD_W = FIELD_W;
 })();
