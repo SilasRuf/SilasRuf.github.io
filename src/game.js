@@ -30,13 +30,13 @@
     moveBaseError: 0.25,    // base throw scatter (yards) at a steady walk/jog
     setFeetTime: 0.4,       // seconds for the QB to plant and settle after moving
     // Catching. "Depth" is how far past the line of scrimmage the ball comes down.
-    catchClean: 0.92,       // wide open, ball right on him
-    catchStretch: 0.71,     // wide open, but he has to reach for it
-    catchContested: 0.34,   // evenly contested with a defender
+    catchClean: 0.98,       // wide open, ball right on him
+    catchStretch: 0.92,     // wide open, but he has to reach for it
+    catchContested: 0.52,   // evenly contested with a defender
     deepFrom: 5,            // throws start getting harder past this depth...
     deepFull: 28,           // ...and are as hard as they get here
-    deepOpenPenalty: 0.22,  // share of open catches lost on the deepest balls
-    deepContestPenalty: 0.21,// contested catch odds lost on the deepest balls
+    deepOpenPenalty: 0.10,  // share of open catches lost on the deepest balls
+    deepContestPenalty: 0.12,// contested catch odds lost on the deepest balls
     deepContestReach: 1.0,  // extra yards a defender can play a ball that hangs in the air
     // Running. Each handoff rolls how the blocking turns out.
     runStuffChance: 0.16,   // a front defender gets through clean
@@ -489,6 +489,7 @@
       // Pass protection and open-field blocking are separate systems.
       if (this.pocketActive()) {
         for (const o of this.offense) if (o.pos !== "OL" && !o.protecting) o.blocking = false;
+        if (this.ball.state === "air") this.updateThrowReaction(dt);   // non-targets block downfield (ai.js)
         this.updateOffense(dt);
         this.updatePocket(dt);
       } else {
@@ -741,6 +742,7 @@
           const p = this.pass, left = p.time - p.t;
           const reach = Math.hypot(p.tx - d.x, p.ty - d.y);
           if (d.ballReact <= 0 && reach < d.speed * (left + 0.5)) seek(d, p.tx, p.ty, dt, d.speed * 0.96, false);
+          else if (d.ballReact <= 0) this.converge(d, dt);               // everyone else rallies to the ball (ai.js)
           else if (d.job === "rush") seek(d, this.qb.x, this.qb.y, dt, d.speed * 0.6);
           else this.assignmentMove(d, dt);
           continue;
@@ -853,7 +855,7 @@
       }
       if (receiverThere && defenderThere) {
         const edge = dd - rd;                       // positive = receiver has position
-        const catchOdds = clamp(TUNING.catchContested + edge * 0.28 - deep * TUNING.deepContestPenalty - (def.sk.ball - 1) * 0.14, 0.1, 0.8);
+        const catchOdds = clamp(TUNING.catchContested + edge * 0.28 - deep * TUNING.deepContestPenalty - (def.sk.ball - 1) * 0.08, 0.15, 0.88);
         if (roll < catchOdds) return this.catchPass(rec);
         if (roll > 1 - clamp((0.07 - edge * 0.09) * def.sk.ball, 0.015, 0.18)) return this.intercept(def);
         return this.incomplete("Broken up!");

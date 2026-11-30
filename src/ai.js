@@ -64,6 +64,7 @@
       add(p.ty < MID ? "left" : "right"); s.throws += 1;
       s.hold = s.hold * 0.7 + this.playTime * 0.3;
       this.playScout.depth = depth; this.playScout.role = rec.role;
+      for (const o of this.offense) o.tDelay = rand(0.2, 0.5);        // receivers don't all react at once
     },
 
     // Called when a play ends. Tracks whether the defense's own adjustments got burned.
@@ -199,6 +200,48 @@
         if (d.job === "rush") continue;
         d.recog = (keyed ? 0.35 + a.strength * 0.4 : 0) + (a.role ? 0.1 : 0);
       }
+    },
+
+
+    // ================= THE WHOLE FIELD REACTS TO A THROW =================
+    // After a short delay, receivers who are not the target stop running routes and go block
+    // the defenders closing on the catch. Linemen who are free climb upfield to help.
+    updateThrowReaction(dt) {
+      const p = this.pass, spot = { x: p.tx, y: p.ty }, taken = new Set();
+      const jobs = this.receivers.filter(r => r !== this.qb && !p.hawks.includes(r) && !r.protecting && r.stun <= 0);
+      // Closest threats to the catch point first.
+      const threats = this.defense.filter(d => d.stun <= 0 && d.immune <= 0 && d.job !== "rush" && dist(d, spot) < 20)
+        .sort((a, b) => dist(a, spot) - dist(b, spot));
+      for (const o of jobs) {
+        if (p.t < (o.tDelay || 0)) continue;                        // still finishing the route
+        let best = null, bs = 1e9;
+        for (const d of threats) {
+          if (taken.has(d) || (d.engaged && d.engaged !== o)) continue;
+          const sc = dist(d, spot) + dist(o, d) * 0.7;
+          if (dist(o, d) < 18 && sc < bs) { best = d; bs = sc; }
+        }
+        if (!best) continue;
+        taken.add(best); o.mark = best; o.blocking = true;
+        // Stand between the defender and the ball, then lock on.
+        const fx = spot.x - best.x, fy = spot.y - best.y, fl = Math.hypot(fx, fy) || 1;
+        window.FootballCore.seek(o, best.x + fx / fl * 0.8, best.y + fy / fl * 0.8, dt, o.speed, false);
+        if (dist(o, best) < 1.35 && best.engaged !== o) { best.engaged = o; best.engageTime = rand(0.7, 1.9); }
+      }
+      for (const d of this.defense) {                                // blocks get shed eventually
+        const o = d.engaged;
+        if (!o || d.job === "rush") continue;
+        if (!o.blocking || o.mark !== d || dist(o, d) > 2) { d.engaged = null; continue; }
+        d.engageTime -= dt;
+        if (d.engageTime <= 0) { d.engaged = null; d.immune = 1.0; o.stun = 0.7; o.mark = null; o.vx = o.vy = 0; }
+      }
+    },
+
+    // Defenders who can't get to the ball still rally toward where it will come down.
+    converge(d, dt) {
+      const p = this.pass, aware = d.sk ? d.sk.aware : 1;
+      const deepZone = d.job === "zone" && d.zone && d.zone.deep;
+      const tx = deepZone ? Math.max(p.tx - 0.5, d.x - 1) : p.tx + 1.5;   // deep defenders keep their depth
+      window.FootballCore.seek(d, tx, p.ty, dt, d.speed * clamp(0.7 + aware * 0.2, 0.8, 0.95), false);
     },
 
     // ================= INDIVIDUAL REACTIONS =================
