@@ -139,12 +139,26 @@
         pts.forEach(([x, y], i) => i ? c.lineTo(this.sx(x), this.sy(y)) : c.moveTo(this.sx(x), this.sy(y)));
         c.stroke();
       }
-      // Run lane for the back.
+      // Run lane for the runner (the back, the jet man, or the quarterback on a keeper).
       if (g.play.type === "run") {
-        const gapY = g.runLane;
+        const gapY = g.runLane, f = g.formation, p = g.play;
+        const from = p.keep ? [g.ballOn - f.qb, FIELD_W / 2] : p.jet ? [g.ballOn - Math.max(2.6, f.qb - 0.9), FIELD_W / 2 + 0.8]
+          : [g.ballOn - (f.uc ? 2.9 : 4.6), FIELD_W / 2 - (f.uc ? 0.9 : 1.3)];
         c.strokeStyle = "rgba(255,216,61,.9)"; c.lineWidth = 3;
-        c.beginPath(); c.moveTo(this.sx(g.ballOn - 4.6), this.sy(FIELD_W / 2 - 1.3));
+        c.beginPath(); c.moveTo(this.sx(from[0]), this.sy(from[1]));
         c.lineTo(this.sx(g.ballOn), this.sy(gapY)); c.lineTo(this.sx(g.ballOn + 9), this.sy(gapY)); c.stroke();
+        if (p.read) {                                  // the keeper side of the read
+          const keepY = Math.max(3, Math.min(FIELD_W - 3, 2 * FIELD_W / 2 - gapY));
+          c.strokeStyle = "rgba(255,255,255,.7)"; c.lineWidth = 2;
+          c.beginPath(); c.moveTo(this.sx(g.ballOn - f.qb), this.sy(FIELD_W / 2));
+          c.lineTo(this.sx(g.ballOn), this.sy(keepY)); c.lineTo(this.sx(g.ballOn + 8), this.sy(keepY)); c.stroke();
+        }
+      }
+      if (g.play.boot) {                               // the roll-out path
+        const dir = g.flip ? -1 : 1;
+        c.strokeStyle = "rgba(255,255,255,.7)"; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(this.sx(g.ballOn - g.formation.qb), this.sy(FIELD_W / 2));
+        c.lineTo(this.sx(g.ballOn - 4.5), this.sy(FIELD_W / 2 + dir * 6.5)); c.stroke();
       }
       c.restore();
     }
@@ -258,15 +272,21 @@
       c.fillText(str, x, y); c.textAlign = "left";
     }
 
+    // Short label shown beside each play: what kind of play it is.
+    playTag(p) {
+      if (p.type === "pass") return p.screen ? "SCREEN" : p.pa ? "PLAY ACTION" : "PASS";
+      return p.keep || p.read ? "QB RUN" : p.rpo ? "RPO" : p.jet ? "JET" : "RUN";
+    }
+
     drawOverlay() {
       const g = this.game, mid = W / 2, green = "#b8ed75";
       if (g.state === "ready") {
         if (g.menu.open) this.drawPlaycall();
         else {
-          const form = window.FootballCore.FORMATIONS[g.formIndex];
+          const form = g.formation;
           const label = g.conversion ? "TWO-POINT TRY" : `${g.getDownText()}  •  ${g.getYardText()}`;
           this.panel(mid - 200, 6, 400, 50);
-          this.text(`${g.play.name} (${g.play.type.toUpperCase()})${g.flip ? "  FLIPPED" : ""}`, mid, 28, 17, green);
+          this.text(`${g.play.name} (${this.playTag(g.play)})${g.flip ? "  FLIPPED" : ""}`, mid, 28, 17, green);
           this.text(`${form.name}  •  ${label}`, mid, 46, 12);
         }
       } else if (g.state === "over") {
@@ -303,11 +323,11 @@
       }
     }
 
-    // The playcall screen: pick a formation (left/right), then a play (up/down), with the
+    // The playcall screen: pick an offense (left/right), then a play (up/down), with the
     // play drawn as route art on the right. Same flow as ESPN NFL 2K5's playbook.
     drawPlaycall() {
       const c = this.ctx, g = this.game, core = window.FootballCore;
-      const forms = core.FORMATIONS, m = g.menu, form = forms[m.f];
+      const offs = core.OFFENSES, m = g.menu, off = offs[m.f];
       const green = "#b8ed75", dim = "#9fb58a";
       c.fillStyle = "rgba(4,10,6,.95)"; c.fillRect(16, 10, W - 32, H - 20);
       c.strokeStyle = green; c.lineWidth = 2; c.strokeRect(16, 10, W - 32, H - 20);
@@ -322,41 +342,45 @@
       c.fillText(`HOME ${g.score} - ${g.awayScore} AWAY   Q${g.quarter} ${Math.floor(g.clock / 60)}:${String(g.clock % 60).padStart(2, "0")}`, W - 36, 44);
       c.textAlign = "left";
 
-      // Formation tabs.
-      const tx = 36, tw = (W - 72) / forms.length;
-      forms.forEach((f, i) => {
+      // Offense tabs.
+      const tx = 36, tw = (W - 72) / offs.length;
+      offs.forEach((f, i) => {
         const on = i === m.f, x = tx + i * tw;
         c.fillStyle = on ? green : "rgba(255,255,255,.07)"; c.fillRect(x + 2, 62, tw - 4, 30);
-        this.text(f.name, x + tw / 2, 82, 13, on ? "#0b1a10" : "#f3f5e9");
+        this.text(f.short, x + tw / 2, 82, 13, on ? "#0b1a10" : "#f3f5e9");
       });
-      this.text(`◄  ${form.note}  ►`, W / 2, 112, 11, dim);
+      this.text(`◄  ${off.note}  ►`, W / 2, 112, 11, dim);
 
       // Play list.
-      const rowH = 31, y0 = 128, lx = 36, lw = 330;
-      form.plays.forEach((name, i) => {
+      const rowH = 28, y0 = 124, lx = 36, lw = 380;
+      off.plays.forEach((name, i) => {
         const p = core.playNamed(name), y = y0 + i * rowH, on = i === m.i;
-        c.fillStyle = on ? "rgba(184,237,117,.92)" : "rgba(255,255,255,.06)"; c.fillRect(lx, y, lw, rowH - 4);
-        c.textAlign = "left"; c.font = "bold 14px monospace"; c.fillStyle = on ? "#0b1a10" : "#f3f5e9";
-        c.fillText(`${i + 1}  ${p.name}`, lx + 10, y + 19);
-        c.textAlign = "right"; c.font = "bold 11px monospace";
+        c.fillStyle = on ? "rgba(184,237,117,.92)" : "rgba(255,255,255,.06)"; c.fillRect(lx, y, lw, rowH - 3);
+        c.textAlign = "left"; c.font = "bold 13px monospace"; c.fillStyle = on ? "#0b1a10" : "#f3f5e9";
+        c.fillText(`${(core.QUICK[i] || "").toUpperCase().padEnd(2)}${p.name}`, lx + 8, y + 18);
+        c.textAlign = "right"; c.font = "bold 10px monospace";
         c.fillStyle = on ? "#0b1a10" : p.type === "run" ? "#ffd83d" : "#8fc7ff";
-        c.fillText(p.type.toUpperCase(), lx + lw - 10, y + 19);
+        c.fillText(this.playTag(p), lx + lw - 8, y + 18);
+        c.font = "9px monospace"; c.fillStyle = on ? "rgba(11,26,16,.75)" : dim;
+        c.fillText(p.form, lx + lw - 92, y + 18);
         c.textAlign = "left";
       });
 
       // Play art.
-      const play = core.playNamed(form.plays[m.i]);
-      this.drawPlayArt(form, play, 392, 128, W - 36 - 392, 330);
-      this.text(`${play.name}${g.flip ? " (FLIPPED)" : ""}`, 392 + (W - 36 - 392) / 2, 480, 16, green);
+      const play = core.playNamed(off.plays[m.i]), form = core.FORMATIONS[play.form];
+      const ax = 432, aw = W - 36 - ax;
+      this.drawPlayArt(form, play, ax, 124, aw, 318);
+      this.text(`${play.name}${g.flip ? " (FLIPPED)" : ""}  •  ${form.name}`, ax + aw / 2, 462, 14, green);
+      this.text(play.desc || form.note, ax + aw / 2, 480, 10, dim);
 
-      c.fillStyle = "rgba(255,255,255,.08)"; c.fillRect(36, H - 48, W - 72, 26);
-      this.text("←/→ FORMATION    ↑/↓ PLAY    1-9 QUICK PICK    F FLIP    E SELECT", W / 2, H - 30, 12, "#f3f5e9");
+      c.fillStyle = "rgba(255,255,255,.08)"; c.fillRect(36, H - 40, W - 72, 24);
+      this.text("←/→ OFFENSE    ↑/↓ PLAY    1-0 - = QUICK PICK    F FLIP    E SELECT", W / 2, H - 23, 12, "#f3f5e9");
     }
 
     // One play drawn like a playbook diagram: downfield is up, routes are arrows.
     drawPlayArt(form, play, bx, by, bw, bh) {
       const c = this.ctx, g = this.game, core = window.FootballCore;
-      const LOS = 50, top = 27, bottom = -9, S = Math.min(bw / FIELD_W, bh / (top - bottom));
+      const LOS = 50, top = 27, bottom = -10, S = Math.min(bw / FIELD_W, bh / (top - bottom));
       const ox = bx + (bw - FIELD_W * S) / 2, oy = by;
       const px = y => ox + y * S, py = x => oy + (top - (x - LOS)) * S;
       c.save();
@@ -389,7 +413,8 @@
           continue;
         }
         if (play.type === "run" && role === "RB") continue;
-        let pts = core.buildRoute(name, from.x, from.y, LOS);
+        if (play.jet && role === "H") continue;
+        let pts = core.buildRoute(name, from.x, from.y, LOS, form);
         pts = [[from.x, from.y], ...pts];
         const sit = !!core.ROUTES[name]?.sit;
         if (!sit && pts.length >= 2) {            // routes keep running their last direction
@@ -401,7 +426,33 @@
       }
       if (play.type === "run") {
         const rb = at.RB, laneY = Math.max(3, Math.min(FIELD_W - 3, FIELD_W / 2 - (g.flip ? -1 : 1) * play.gap));
-        arrow([[rb.x, rb.y], [LOS - 4.6, FIELD_W / 2 - 1.3], [LOS, laneY], [LOS + 9, laneY]], colors.RB, 4, false);
+        const mx = LOS - (form.uc ? 2.9 : 4.6), my = FIELD_W / 2 - (form.uc ? 0.9 : 1.3);
+        if (play.jet) {
+          const h = at.H;
+          arrow([[h.x, h.y], [LOS - Math.max(2.6, form.qb - 0.9), FIELD_W / 2 + 0.8], [LOS, laneY], [LOS + 9, laneY]], colors.H, 4, false);
+        } else if (play.keep) {
+          arrow([[LOS - form.qb, FIELD_W / 2], [LOS, laneY], [LOS + 9, laneY]], "#ffd83d", 4, false);
+          arrow([[rb.x, rb.y], [mx, my], [LOS - 1, my - 3]], colors.RB, 2, false);   // the back fakes
+        } else {
+          arrow([[rb.x, rb.y], [mx, my], [LOS, laneY], [LOS + 9, laneY]], colors.RB, 4, false);
+        }
+        if (play.read) {                                 // keeper path on the read
+          const keepY = Math.max(3, Math.min(FIELD_W - 3, FIELD_W - laneY));
+          c.setLineDash([5, 4]);
+          arrow([[LOS - form.qb, FIELD_W / 2], [LOS, keepY], [LOS + 8, keepY]], "#ffd83d", 2.5, false);
+          c.setLineDash([]);
+        }
+      }
+      if (play.pa) {                                     // the run fake
+        const rb = at.RB, laneY = Math.max(3, Math.min(FIELD_W - 3, FIELD_W / 2 - 6));
+        c.setLineDash([3, 4]);
+        arrow([[rb.x, rb.y], [LOS - 2.5, FIELD_W / 2 - 2], [LOS + 0.5, laneY]], "rgba(255,228,92,.8)", 2, false);
+        c.setLineDash([]);
+      }
+      if (play.boot) {
+        c.setLineDash([5, 4]);
+        arrow([[LOS - form.qb, FIELD_W / 2], [LOS - 4.5, FIELD_W / 2 + (g.flip ? -6.5 : 6.5)]], "#ffd83d", 2.5, false);
+        c.setLineDash([]);
       }
 
       // Players.
@@ -411,8 +462,8 @@
         if (label) { c.font = "bold 9px monospace"; c.textAlign = "center"; c.fillStyle = "#0b120e"; c.fillText(label, px(y), py(x) + 3); c.textAlign = "left"; }
       };
       for (const dy of [-5.2, -2.6, 0, 2.6, 5.2]) dot(LOS - 0.7, FIELD_W / 2 + dy, "#f3f5e9");
-      dot(LOS - 5, FIELD_W / 2, "#ffd83d", "Q");
-      for (const role of ["X", "H", "Y", "Z", "RB"]) dot(at[role].x, at[role].y, colors[role], role === "RB" ? "R" : role);
+      dot(LOS - form.qb, FIELD_W / 2, "#ffd83d", "Q");
+      for (const role of ["X", "H", "Y", "Z", "RB"]) dot(at[role].x, at[role].y, colors[role], role === "RB" ? "R" : role === "H" && form.hPos === "RB" ? "F" : role);
       c.restore();
       c.strokeStyle = "#b8ed75"; c.lineWidth = 1; c.strokeRect(ox, oy, FIELD_W * S, (top - bottom) * S);
     }

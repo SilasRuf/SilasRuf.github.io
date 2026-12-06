@@ -24,6 +24,7 @@
     pursuitSpeed: 1.04,     // defenders get a burst when chasing
     jukeMiss: 0.72,         // chance a defender whiffs on a juking carrier
     scrambleBoost: 1.28,    // QB speed multiplier while holding Shift (scramble)
+    keeperBoost: 1.3,       // QB speed multiplier on a designed run (zone read, QB power, sneak...)
     scrambleError: 0.10,    // throw scatter per yard of distance while scrambling
     scrambleBaseError: 0.8, // base throw scatter (yards) while scrambling
     moveError: 0.04,        // throw scatter per yard at a steady walk/jog
@@ -77,58 +78,132 @@
     flat:     { pts: [[1, 4], [4, 13]] },
     swing:    { pts: [[-1, 6], [3, 12]] },
     wheel:    { pts: [[0.5, 5], [8, 12], [40, 13]] },
-    check:    { pts: [[4, 2]], sit: true }
+    check:    { pts: [[4, 2]], sit: true },
+    // Under-center and NFL staples
+    stick:    { pts: [[5.5, 0]], sit: true },
+    dig:      { pts: [[14, 0], [14.5, -14]] },
+    shallow:  { pts: [[1.5, 0], [3, -27]] },
+    over:     { pts: [[4, 0], [17, -26]] },
+    leak:     { pts: [[-1.5, -6], [6, -18]] },
+    orbit:    { pts: [[-2.5, -17], [-1.5, -23]] },
+    // Screens: the receiver settles behind the line and waits
+    slip:     { pts: [[-1.5, 3]], sit: true },
+    rbscreen: { pts: [[-2.5, 9]], sit: true },
+    tescreen: { pts: [[-1.2, 4]], sit: true },
+    tunnel:   { pts: [[-1.2, -2]], sit: true },
+    bubble:   { pts: [[-1.5, 4], [-1, 9]], sit: true }
   };
 
-  // Base plays. `gap` is how far (in yards, toward the y = 0 sideline) the back aims on a run;
-  // `delay` holds the handoff, and `draw` fools the defense into dropping back first.
-  const P = (name, type, X, Z, H, Y, RB, extra = {}) => ({ name, type, X, Z, H, Y, RB, ...extra });
+  // Every play belongs to one formation (`form`) and is listed under one or more of the four
+  // offense systems below (OFFENSES). Optional flags:
+  //   gap     yards toward the y = 0 sideline that the runner aims (negative aims the other way)
+  //   delay   seconds before the QB gives or keeps the ball
+  //   draw / misdirect   the back seven is fooled for an extra moment
+  //   keep    designed QB run;  read: QB reads the backside end and gives or keeps
+  //   jet     the slot receiver (H) takes the handoff;  rpo: run play, but you may throw before the handoff
+  //   pa      play action (linebackers bite);  boot: QB rolls out toward the tight end
+  //   screen  linemen release downfield when the ball is thrown
+  //   duo / lead / counter  blocking flavors that change the odds of the hole opening
+  const P = (name, form, type, X, Z, H, Y, RB, extra = {}) => ({ name, form, type, X, Z, H, Y, RB, ...extra });
   const B = "block";
   const PLAYS = [
-    P("SLANTS",     "pass", "slant", "slant", "out",    "curl",  "swing"),
-    P("VERTICALS",  "pass", "go",    "go",    "seam",   "seam",  "check"),
-    P("SMASH",      "pass", "curl",  "curl",  "corner", "out",   "check"),
-    P("MESH",       "pass", "post",  "in",    "drag",   "drag",  "flat"),
-    P("HITCHES",    "pass", "hitch", "hitch", "hitch",  "flat",  "check"),
-    P("QUICK OUTS", "pass", "out",   "out",   "slant",  "flat",  "check"),
-    P("CURL FLAT",  "pass", "curl",  "curl",  "flat",   "seam",  "check"),
-    P("FADES",      "pass", "fade",  "fade",  "in",     "out",   "check"),
-    P("DEEP CROSS", "pass", "cross", "go",    "drag",   "seam",  "check"),
-    P("CORNER POST","pass", "corner","post",  "out",    "in",    "flat"),
-    P("FLOOD",      "pass", "curl",  "go",    "corner", "out",   "swing"),
-    P("WHEEL",      "pass", "go",    "comeback","deepout","drag", "wheel"),
-    P("HB DIVE",    "run",  B, B, B, B, "mesh", { gap: 0 }),
-    P("OFF TACKLE", "run",  B, B, B, B, "mesh", { gap: 4 }),
-    P("HB SWEEP",   "run",  B, B, B, B, "mesh", { gap: 11 }),
-    P("HB DRAW",    "run",  B, B, B, B, "mesh", { gap: 2, delay: 0.85, draw: true })
+    // ---- Shanahan / McVay: same-looking runs and passes, mostly under center ----
+    P("INSIDE ZONE",   "UC SINGLEBACK", "run", B, B, B, B, "mesh", { gap: 2, creaseMod: 0.05, desc: "Zone blocking, one cut. The staple of the system." }),
+    P("OUTSIDE ZONE",  "UC SINGLEBACK", "run", B, B, B, B, "mesh", { gap: 8, stuffMod: 0.03, creaseMod: 0.06, desc: "Wide zone stretch. Linebackers flow, back cuts up." }),
+    P("ORBIT ZONE",    "UC SINGLEBACK", "run", B, B, "orbit", B, "mesh", { gap: 7, delay: 0.5, creaseMod: 0.05, desc: "Orbit motion across the formation, then outside zone." }),
+    P("JET SWEEP",     "UC SINGLEBACK", "run", B, B, "jetmesh", B, B, { gap: -11, delay: 0.5, jet: true, desc: "Slot receiver in motion takes the handoff to the edge." }),
+    P("TOSS",          "UC I-FORM",     "run", B, B, B, B, "mesh", { gap: 12, delay: 0.3, desc: "Quick pitch to the edge behind the fullback." }),
+    P("LEAD DIVE",     "UC I-FORM",     "run", B, B, B, B, "mesh", { gap: 1, lead: true, desc: "Fullback leads through the hole. Short-yardage downhill." }),
+    P("OUTSIDE ZONE BOOT", "UC SINGLEBACK", "pass", "post", "corner", "drag", "flat", "check", { pa: true, boot: true, desc: "Fake the stretch, roll to the tight end side, crossers behind." }),
+    P("YANKEE",        "UC TWO-TE",     "pass", "post", "cross", "check", "flat", "check", { pa: true, desc: "Play-action deep post plus a deep cross." }),
+    P("SHALLOW CROSS", "UC SINGLEBACK", "pass", "dig", "corner", "shallow", "shallow", "flat", { desc: "Two shallow crossers, dig over the top. McVay staple." }),
+    P("DEEP OVER",     "UC TWO-TE",     "pass", "go", "over", "leak", "seam", "check", { pa: true, desc: "Play-action, deep over route with a seam to hold the safety." }),
+    P("SLIP SCREEN",   "UC SINGLEBACK", "pass", B, B, B, B, "slip", { screen: true, desc: "Back slips out behind the line, linemen release." }),
+    P("PLAY-ACTION POST", "UC I-FORM",  "pass", "post", "go", "flat", "out", "check", { pa: true, desc: "Sell the I-form run, then a post and a go over the top." }),
+
+    // ---- Reid / spread West Coast: shotgun, RPOs, space ----
+    P("GUN INSIDE ZONE", "GUN DOUBLES", "run", B, B, B, B, "mesh", { gap: 2, creaseMod: 0.03, desc: "Inside zone from the gun with spread spacing." }),
+    P("HB DRAW",       "GUN DOUBLES",   "run", B, B, B, B, "mesh", { gap: 2, delay: 0.85, draw: true, desc: "Fake pass, delayed handoff up the middle." }),
+    P("RPO SLANT",     "GUN DOUBLES",   "run", "slant", B, "hitch", B, "mesh", { gap: 3, delay: 0.95, rpo: true, desc: "Zone run with a slant tagged. Click to throw before the handoff." }),
+    P("RPO BUBBLE",    "GUN TRIPS",     "run", B, B, "bubble", B, "mesh", { gap: 4, delay: 0.95, rpo: true, desc: "Zone run with a bubble screen tagged to the slot." }),
+    P("MESH",          "GUN DOUBLES",   "pass", "post", "in", "drag", "drag", "flat", { desc: "Two rubbing drags underneath, post over the top." }),
+    P("SMASH",         "GUN DOUBLES",   "pass", "curl", "curl", "corner", "out", "check", { desc: "Hitch under a corner. High-low the cornerback." }),
+    P("FOUR VERTS",    "EMPTY",         "pass", "go", "go", "seam", "seam", "out", { desc: "Five-wide, four verticals. Read the safeties." }),
+    P("STICK",         "GUN TRIPS",     "pass", "slant", "go", "flat", "stick", "check", { desc: "Quick stick by the tight end, slot to the flat." }),
+    P("TUNNEL SCREEN", "GUN DOUBLES",   "pass", "tunnel", B, B, B, "check", { screen: true, desc: "Receiver steps back, blockers bunch in front of him." }),
+    P("RB SCREEN",     "PISTOL",        "pass", B, B, B, B, "rbscreen", { screen: true, desc: "Let the rush by, dump it to the back behind the line." }),
+    P("FLOOD",         "GUN TRIPS",     "pass", "curl", "go", "corner", "out", "swing", { desc: "Three levels on one side: go, corner, out." }),
+    P("SHALLOW DIGS",  "GUN DOUBLES",   "pass", "dig", "go", "shallow", "seam", "flat", { desc: "Shallow cross underneath a deep dig." }),
+
+    // ---- Concept-driven / multiple: Erhardt-Perkins and Payton trees ----
+    P("DUO",           "UC TWO-TE",     "run", B, B, B, B, "mesh", { gap: 3, duo: true, stuffMod: -0.04, creaseMod: 0.06, desc: "Double teams at the point of attack, back reads the hole." }),
+    P("COUNTER",       "UC I-FORM",     "run", B, B, B, B, "mesh", { gap: 5, delay: 0.7, counter: true, misdirect: true, lead: true, desc: "Guard and fullback pull the opposite way from the first step." }),
+    P("POWER",         "UC I-FORM",     "run", B, B, B, B, "mesh", { gap: 5, lead: true, desc: "Backside guard pulls, fullback kicks out." }),
+    P("SNAG",          "GUN BUNCH",     "pass", "slant", "corner", "stick", "flat", "check", { desc: "Corner, stick, flat. Triangle read from the bunch." }),
+    P("SAIL",          "GUN TRIPS",     "pass", "post", "go", "deepout", "flat", "check", { desc: "Go route clears for the deep out, flat underneath." }),
+    P("DAGGER",        "GUN DOUBLES",   "pass", "go", "out", "seam", "dig", "check", { desc: "Seam clears the safety, the dig is the target." }),
+    P("TE SCREEN",     "UC TWO-TE",     "pass", B, B, B, "tescreen", "check", { screen: true, desc: "Tight end slips out and the line gets in front of him." }),
+
+    // ---- QB-centric option and power spread ----
+    P("ZONE READ",     "PISTOL",        "run", B, B, B, B, "mesh", { gap: 3, delay: 0.55, read: true, desc: "QB reads the backside end: he crashes, you keep it." }),
+    P("QB POWER",      "GUN SPLIT BACKS", "run", B, B, B, B, "mesh", { gap: 5, delay: 0.5, keep: true, stuffMod: -0.06, creaseMod: 0.05, desc: "Quarterback runs behind the pulling guard." }),
+    P("QB SWEEP",      "GUN DOUBLES",   "run", B, B, B, B, "mesh", { gap: 10, delay: 0.45, keep: true, desc: "Bash look: back goes away, QB bounces outside." }),
+    P("QB DRAW",       "GUN DOUBLES",   "run", B, B, B, B, "mesh", { gap: 1, delay: 0.8, keep: true, draw: true, desc: "Fake drop, quarterback runs up the middle." }),
+    P("QB SNEAK",      "UC SINGLEBACK", "run", B, B, B, B, "mesh", { gap: 0, delay: 0.15, keep: true, sneak: true, creaseMod: -0.2, desc: "Under center, push the pile. Short yardage." }),
+    P("VERTICALS",     "GUN DOUBLES",   "pass", "go", "go", "seam", "seam", "check", { desc: "Air Coryell: four verticals, stretch the safeties." }),
+    P("CORNER POST",   "GUN DOUBLES",   "pass", "corner", "post", "out", "in", "flat", { desc: "Corner and post break away from each other." }),
+    P("DEEP CROSS",    "GUN DOUBLES",   "pass", "cross", "go", "drag", "seam", "check", { desc: "Deep cross with a drag underneath. Needs time." })
   ];
   const playNamed = name => PLAYS.find(p => p.name === name);
 
   // Formations. Positions are [yards behind the line of scrimmage, y across the field];
-  // the left/right look is mirrored by the FLIP button. The QB and line are always the same.
+  // the left/right look is mirrored by the FLIP button. `qb` = how far behind the line the QB stands;
+  // `uc` = under center. `hPos` changes who plays the H spot (a back or a second tight end).
   const W6 = FIELD_W - 6;
-  const FORMATIONS = [
-    { name: "SHOTGUN", note: "3 wide, TE, back beside QB",
-      pos: { X: [0.7, 6], Z: [0.7, W6], H: [1.5, 14.5], Y: [0.8, MID + 7.8], RB: [5.2, MID - 2.8] },
-      plays: ["SLANTS", "VERTICALS", "SMASH", "MESH", "CURL FLAT", "DEEP CROSS", "CORNER POST", "HB DIVE", "HB SWEEP", "HB DRAW"] },
-    { name: "TRIPS", note: "3 receivers to one side",
-      pos: { X: [0.7, 6], Z: [0.7, W6], H: [1.5, FIELD_W - 12.5], Y: [0.8, MID + 7.8], RB: [5.2, MID - 2.8] },
-      plays: ["FLOOD", "HITCHES", "QUICK OUTS", "FADES", "SMASH", "WHEEL", "SLANTS", "OFF TACKLE", "HB DRAW"] },
-    { name: "SPLIT BACKS", note: "two backs, TE tight",
-      pos: { X: [0.7, 6], Z: [0.7, W6], H: [5.2, MID + 3], Y: [0.8, MID + 7.8], RB: [5.2, MID - 3] },
-      plays: ["SLANTS", "CURL FLAT", "CORNER POST", "VERTICALS", "QUICK OUTS", "HB DIVE", "OFF TACKLE", "HB SWEEP", "HB DRAW"] },
-    { name: "BUNCH", note: "three tight to one side",
-      pos: { X: [0.7, 6], Z: [0.7, FIELD_W - 8], H: [1.6, FIELD_W - 10.5], Y: [1.0, FIELD_W - 13], RB: [5.2, MID - 2.8] },
-      plays: ["MESH", "SMASH", "DEEP CROSS", "FLOOD", "HITCHES", "WHEEL", "OFF TACKLE", "HB SWEEP"] },
-    { name: "EMPTY", note: "5 wide, no back",
-      pos: { X: [0.7, 4], Z: [0.7, FIELD_W - 4], H: [1.4, 11], Y: [1.4, FIELD_W - 12], RB: [1.4, 18.5] },
-      plays: ["VERTICALS", "HITCHES", "FADES", "DEEP CROSS", "QUICK OUTS", "FLOOD", "WHEEL", "SMASH"] }
+  const FORMATIONS = {
+    "GUN DOUBLES":     { qb: 5,   note: "3 wide, TE, back beside QB",
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [1.5, 14.5], Y: [0.8, MID + 7.8], RB: [5.2, MID - 2.8] } },
+    "GUN TRIPS":       { qb: 5,   note: "3 receivers to one side",
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [1.5, FIELD_W - 12.5], Y: [0.8, MID + 7.8], RB: [5.2, MID - 2.8] } },
+    "GUN SPLIT BACKS": { qb: 5,   note: "two backs beside the QB, TE tight", hPos: "RB", hNum: 34,
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [5.2, MID + 3], Y: [0.8, MID + 7.8], RB: [5.2, MID - 3] } },
+    "GUN BUNCH":       { qb: 5,   note: "three tight to one side",
+      pos: { X: [0.7, 6], Z: [0.7, FIELD_W - 8], H: [1.6, FIELD_W - 10.5], Y: [1.0, FIELD_W - 13], RB: [5.2, MID - 2.8] } },
+    "EMPTY":           { qb: 5,   note: "5 wide, no back",
+      pos: { X: [0.7, 4], Z: [0.7, FIELD_W - 4], H: [1.4, 11], Y: [1.4, FIELD_W - 12], RB: [1.4, 18.5] } },
+    "PISTOL":          { qb: 3.6, note: "QB close, back directly behind",
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [1.5, 14.5], Y: [0.8, MID + 7.8], RB: [6.6, MID] } },
+    "UC SINGLEBACK":   { qb: 1.8, uc: true, note: "under center, 11 personnel",
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [1.5, 14.5], Y: [0.8, MID + 7.8], RB: [6, MID] } },
+    "UC I-FORM":       { qb: 1.8, uc: true, note: "under center, fullback + back (22 personnel)", hPos: "RB", hNum: 40,
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [3.6, MID], Y: [0.8, MID + 7.8], RB: [6.8, MID] } },
+    "UC TWO-TE":       { qb: 1.8, uc: true, note: "under center, two tight ends (12 personnel)", hPos: "TE", hNum: 86,
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [0.8, MID - 7.8], Y: [0.8, MID + 7.8], RB: [6, MID] } }
+  };
+  for (const name in FORMATIONS) FORMATIONS[name].name = name;
+
+  // The four offense systems: each one is a tab on the playcall screen.
+  const OFFENSES = [
+    { name: "SHANAHAN / McVAY", short: "SHANAHAN/McVAY",
+      note: "Illusion of complexity: zone runs and boots that look alike",
+      plays: ["INSIDE ZONE", "OUTSIDE ZONE", "ORBIT ZONE", "JET SWEEP", "TOSS", "LEAD DIVE", "OUTSIDE ZONE BOOT", "YANKEE", "SHALLOW CROSS", "DEEP OVER", "SLIP SCREEN", "PLAY-ACTION POST"] },
+    { name: "REID / SPREAD WEST COAST", short: "REID SPREAD",
+      note: "Space and answers: shotgun, RPOs, screens, layered throws",
+      plays: ["GUN INSIDE ZONE", "HB DRAW", "RPO SLANT", "RPO BUBBLE", "MESH", "SMASH", "FOUR VERTS", "STICK", "TUNNEL SCREEN", "RB SCREEN", "FLOOD", "SHALLOW DIGS"] },
+    { name: "CONCEPT-DRIVEN / MULTIPLE", short: "MULTIPLE",
+      note: "Same concepts from different personnel, duo and counter",
+      plays: ["DUO", "COUNTER", "POWER", "PLAY-ACTION POST", "DEEP OVER", "SNAG", "SAIL", "DAGGER", "MESH", "TE SCREEN", "SLIP SCREEN", "FOUR VERTS"] },
+    { name: "QB-CENTRIC OPTION & POWER", short: "OPTION & POWER",
+      note: "Eleven attackers: the QB runs, power runs set up vertical shots",
+      plays: ["ZONE READ", "QB POWER", "QB SWEEP", "QB DRAW", "QB SNEAK", "RPO SLANT", "POWER", "OUTSIDE ZONE BOOT", "VERTICALS", "CORNER POST", "DEEP CROSS", "TUNNEL SCREEN"] }
   ];
 
   // Where one route goes, in field yards, for a player who starts at (x, y).
-  function buildRoute(name, x, y, los) {
+  function buildRoute(name, x, y, los, form) {
     if (name === "block") return null;
-    if (name === "mesh") return [[los - 4.6, MID - 1.3]];
+    const uc = !!(form && form.uc), qb = form ? form.qb : 5;
+    if (name === "mesh") return [[los - (uc ? 2.9 : 4.6), MID - (uc ? 0.9 : 1.3)]];
+    if (name === "jetmesh") return [[los - Math.max(2.6, qb - 0.9), MID + 0.8]];
     const side = y < MID ? -1 : 1;                 // "outward" direction for this player
     return ROUTES[name].pts.map(([dx, out]) => [Math.min(108, los + dx), clamp(y + out * side, 2, FIELD_W - 2)]);
   }
@@ -198,6 +273,8 @@
     drive(p, hx * p.speed, hy * p.speed, dt);
   }
 
+  const QUICK = "1234567890-=";   // quick-pick keys for plays 1-12
+
   class FootballGame {
     constructor() {
       this.keys = new Set();
@@ -214,9 +291,9 @@
       this.ballOn = 25;
       this.firstDownAt = 35;
       this.conversion = false;
-      this.formIndex = 0;
+      this.offIndex = 0;
       this.flip = false;
-      this.playIndex = PLAYS.indexOf(playNamed(FORMATIONS[0].plays[0]));
+      this.playIndex = PLAYS.indexOf(playNamed(OFFENSES[0].plays[0]));
       this.ratings = {};
       this.stats = { passYards: 0, rushYards: 0, completions: 0, attempts: 0 };
       this.initAI();
@@ -231,7 +308,7 @@
       }
       this.runningClock = false;
       this.flip = false;
-      this.menu = { open: true, f: this.formIndex, i: Math.max(0, FORMATIONS[this.formIndex].plays.indexOf(this.play.name)) };
+      this.menu = { open: true, f: this.offIndex, i: Math.max(0, OFFENSES[this.offIndex].plays.indexOf(this.play.name)) };
       this.callDefense();     // adaptive: situation + scouting report (ai.js)
       this.buildFormation();
       this.state = "ready";
@@ -244,15 +321,16 @@
     buildFormation() {
       const los = this.ballOn, C = MID, play = PLAYS[this.playIndex];
       const cap = x => Math.min(x, 109);
-      const form = FORMATIONS[this.formIndex], at = layout(form, los, this.flip);
+      const form = this.formation, at = layout(form, los, this.flip);
       const ol = [-5.2, -2.6, 0, 2.6, 5.2].map((dy, i) =>
         makePlayer("off", "OL", [74, 66, 55, 67, 72][i], los - 0.7, C + dy));
-      this.qb = makePlayer("off", "QB", 12, los - 5, C);
+      this.qb = makePlayer("off", "QB", 12, los - form.qb, C);
       const rb = makePlayer("off", "RB", 22, at.RB.x, at.RB.y, { role: "RB" });
       const te = makePlayer("off", "TE", 87, at.Y.x, at.Y.y, { role: "Y" });
       const x = makePlayer("off", "WR", 11, at.X.x, at.X.y, { role: "X" });
       const z = makePlayer("off", "WR", 81, at.Z.x, at.Z.y, { role: "Z" });
-      const h = makePlayer("off", "WR", 13, at.H.x, at.H.y, { role: "H" });
+      // The H spot is a slot receiver, a second back (fullback) or a second tight end, depending on the formation.
+      const h = makePlayer("off", form.hPos || "WR", form.hNum || 13, at.H.x, at.H.y, { role: "H" });
       this.receivers = [x, h, te, z, rb];
       this.rb = rb;
       this.offense = [...ol, this.qb, ...this.receivers];
@@ -299,12 +377,13 @@
       const name = play[rec.role];
       rec.assignment = name;
       rec.route = null;
-      const pts = buildRoute(name, rec.x, rec.y, this.ballOn);
+      const pts = buildRoute(name, rec.x, rec.y, this.ballOn, this.formation);
       if (!pts) return;
-      rec.route = { pts, index: 0, start: [rec.x, rec.y], heading: [1, 0], sit: name === "mesh" || !!ROUTES[name]?.sit };
+      rec.route = { pts, index: 0, start: [rec.x, rec.y], heading: [1, 0], sit: name === "mesh" || name === "jetmesh" || !!ROUTES[name]?.sit };
     }
 
     get play() { return PLAYS[this.playIndex]; }
+    get formation() { return FORMATIONS[this.play.form]; }
 
     // Where the back aims on a run, in field y. FLIP mirrors it.
     get runLane() { return clamp(MID - (this.flip ? -1 : 1) * (this.play.gap || 0), 3, FIELD_W - 3); }
@@ -342,27 +421,27 @@
     // ---------- Playcalling screen (formation -> play, like ESPN NFL 2K5) ----------
     openMenu() {
       if (this.state !== "ready") return;
-      const list = FORMATIONS[this.formIndex].plays;
-      this.menu = { open: true, f: this.formIndex, i: Math.max(0, list.indexOf(this.play.name)) };
+      const list = OFFENSES[this.offIndex].plays;
+      this.menu = { open: true, f: this.offIndex, i: Math.max(0, list.indexOf(this.play.name)) };
     }
 
     menuKey(key) {
-      const m = this.menu, n = FORMATIONS.length;
-      const plays = () => FORMATIONS[m.f].plays;
+      const m = this.menu, n = OFFENSES.length;
+      const plays = () => OFFENSES[m.f].plays;
       if (key === "arrowleft" || key === "a") { m.f = (m.f + n - 1) % n; m.i = Math.min(m.i, plays().length - 1); this.previewMenu(); }
       else if (key === "arrowright" || key === "d") { m.f = (m.f + 1) % n; m.i = Math.min(m.i, plays().length - 1); this.previewMenu(); }
       else if (key === "arrowup" || key === "w") { m.i = (m.i + plays().length - 1) % plays().length; this.previewMenu(); }
       else if (key === "arrowdown" || key === "s") { m.i = (m.i + 1) % plays().length; this.previewMenu(); }
       else if (key === "f") this.flipPlay();
       else if (key === "e" || key === "enter") this.confirmPlay();
-      else if (/^[1-9]$/.test(key) && +key - 1 < plays().length) { m.i = +key - 1; this.confirmPlay(); }
+      else if (QUICK.includes(key) && QUICK.indexOf(key) < plays().length) { m.i = QUICK.indexOf(key); this.confirmPlay(); }
     }
 
     // The field behind the menu shows the highlighted formation and play.
     previewMenu() {
       const m = this.menu;
-      this.formIndex = m.f;
-      this.playIndex = PLAYS.indexOf(playNamed(FORMATIONS[m.f].plays[m.i]));
+      this.offIndex = m.f;
+      this.playIndex = PLAYS.indexOf(playNamed(OFFENSES[m.f].plays[m.i]));
       this.buildFormation();
     }
 
@@ -370,7 +449,7 @@
       this.previewMenu();
       this.menu.open = false;
       this.stateTime = Math.max(this.stateTime, TUNING.snapGuard);
-      this.message = `${this.play.name} from ${FORMATIONS[this.formIndex].name}. Press E to snap.`;
+      this.message = `${this.play.name} from ${this.formation.name}. Press E to snap.`;
     }
 
     // Mirror the formation and the play (F), as in 2K5's "flip play".
@@ -393,9 +472,13 @@
       this.handoffTimer = this.play.delay || TUNING.handoffDelay;
       for (const d of this.defense) d.react = rand(0.1, 0.25);
       this.crease = false;
+      this.dropDelay = 0; this.dropSpeed = 0.8; this.readKeep = false; this.readDef = null;
+      if (this.play.read) this.setupRead();
       if (this.play.type === "run") { this.assignRunBlocks(); this.rollRunBlocking(); }
       else this.setupProtection();
-      this.message = this.play.type === "run" ? "Handing off..." : "Point with the mouse and click to pass.";
+      this.setupTricks();
+      this.message = this.play.rpo ? "RPO: click to throw, or wait for the handoff."
+        : this.play.type === "run" ? "Handing off..." : "Point with the mouse and click to pass.";
     }
 
     // Run plays have set assignments so linemen climb to the linebackers.
@@ -409,38 +492,99 @@
       if (Math.abs(this.play.gap) > 4) { lg.mark = will; c.mark = dt1; }
       // A tight end with nobody close enough would otherwise ignore his assignment.
       if (dist(te, ss) < dist(te, mike)) te.mark = ss;
+      // A fullback or second tight end in the H spot leads through the hole at the nearest linebacker.
+      if (this.formation.hPos) h.mark = Math.abs(will.y - this.runLane) < Math.abs(mike.y - this.runLane) ? will : mike;
+      // On a read play the backside end is left unblocked on purpose.
+      if (this.readDef) for (const o of this.offense) if (o.mark === this.readDef) o.mark = null;
     }
 
     // Not every run is blocked the same: sometimes a defender knifes through,
     // sometimes the hole is wide open.
     rollRunBlocking() {
       const roll = Math.random(), lane = this.runLane;
-      const stuff = TUNING.runStuffChance + (this.defCall.adj.box || 0) * 0.09 + (this.oppTeam.def.stuff || 0);
+      const stuff = TUNING.runStuffChance + (this.defCall.adj.box || 0) * 0.09 + (this.oppTeam.def.stuff || 0) + (this.play.stuffMod || 0) - (this.play.lead ? 0.03 : 0);
       if (roll < stuff) {
         const near = this.defense
-          .filter(d => d.pos === "DL" || d.pos === "LB")
+          .filter(d => (d.pos === "DL" || d.pos === "LB") && d !== this.readDef)
           .sort((a, b) => Math.abs(a.y - lane) - Math.abs(b.y - lane));
         const free = near[Math.floor(Math.random() * 2)];
         free.shoot = true; free.immune = 2.5; free.react = 0;
         for (const o of this.offense) if (o.mark === free) o.mark = null;
-      } else if (roll < stuff + TUNING.runCreaseChance * (1 - (this.defCall.adj.box || 0) * 0.5)) this.crease = true;
+      } else if (roll < stuff + TUNING.runCreaseChance * (1 - (this.defCall.adj.box || 0) * 0.5) + (this.play.creaseMod || 0)) this.crease = true;
     }
 
     canThrow() {
       return this.state === "live" && this.ball.state === "qb" && !this.carrier && this.qb.x <= this.ballOn + 0.3;
     }
 
+    // Who takes the ball on a run: the back, or the slot receiver on a jet sweep.
+    handTarget() { return this.play.jet ? this.receivers[1] : this.rb; }
+    wantsKeep() { return !!(this.play.keep || this.readKeep); }
+
     canHandoff() {
-      return !this.wrap && this.canThrow() && dist(this.qb, this.rb) < 3.6 && this.rb.x < this.ballOn;
+      if (this.wrap || !this.canThrow()) return false;
+      if (this.wantsKeep()) return true;
+      const t = this.handTarget();
+      return dist(this.qb, t) < 3.6 && t.x < this.ballOn;
     }
 
     handoff() {
       if (!this.canHandoff()) return;
       this.aim = null;
-      this.giveBallTo(this.rb, "handoff");
-      // On run plays the back first presses toward the called gap.
-      if (this.play.type === "run") this.rb.burst = { y: this.runLane, time: Math.abs(this.play.gap) > 4 ? 0.9 : 0.35 };
-      this.message = "Handoff! W/S steer, SPACE dive.";
+      const keep = this.wantsKeep(), runner = keep ? this.qb : this.handTarget();
+      // On a read the quarterback pulls it the opposite way from the back's lane.
+      const lane = this.readKeep ? clamp(2 * MID - this.runLane, 3, FIELD_W - 3) : this.runLane;
+      if (this.readDef) this.readDef.reading = null;
+      this.giveBallTo(runner, "handoff");
+      // On run plays the runner first presses toward the called gap.
+      if (this.play.type === "run") runner.burst = { y: lane, time: Math.abs(this.play.gap) > 4 ? 0.9 : 0.35 };
+      this.message = this.play.read ? (keep ? "Read: he crashed. Keeper! W/S steer, SPACE dive." : "Read: he stayed home. Handoff!")
+        : keep ? "Keeper! W/S steer, SPACE dive." : "Handoff! W/S steer, SPACE dive.";
+    }
+
+    // Zone read: the end on the side away from the back's lane is left unblocked.
+    // If he crashes down toward the back, the quarterback keeps it.
+    setupRead() {
+      const ends = this.defense.filter(d => d.pos === "DL").sort((a, b) => a.y - b.y);
+      const d = this.runLane < MID ? ends[ends.length - 1] : ends[0];
+      d.reading = { crash: Math.random() < 0.45 };
+      this.readDef = d; this.readKeep = d.reading.crash;
+    }
+
+    // Play-specific setup that runs right after the protection or run blocking is set.
+    setupTricks() {
+      const p = this.play, uc = this.formation.uc;
+      if (uc && p.type === "pass") {                         // a five-step drop instead of a seven-step
+        this.dropSpot = { x: Math.max(-8.5, this.ballOn - 6.2), y: MID };
+        this.dropback = { ...this.dropSpot };
+      }
+      if (p.pa || p.rpo) {
+        // Linebackers and safeties in zone step up at the run fake.
+        const amt = p.pa ? 1 : 0.55;
+        for (const d of this.defense) {
+          if (d.job !== "zone" || d.zone.deep || (d.pos !== "LB" && d.pos !== "S")) continue;
+          d.bite = rand(0.4, 0.85) * amt * clamp(1.4 - (d.sk ? d.sk.aware : 1) * 0.4, 0.6, 1.1);
+        }
+      }
+      if (p.pa) this.dropDelay = 0.55;                       // the fake before the QB turns away
+      if (p.boot) {
+        const dir = this.flip ? -1 : 1;
+        this.dropSpot = { x: Math.max(-8.5, this.ballOn - (uc ? 4.2 : 5)), y: clamp(MID + dir * 6.5, 6, FIELD_W - 6) };
+        this.dropback = { ...this.dropSpot };
+        this.dropSpeed = 1.0;
+      }
+      if (p.screen && this.pace) this.pace *= 0.75;           // the rush is slow to get home on a screen
+    }
+
+    // When the ball leaves on a screen, the linemen away from the throw release and block downfield.
+    releaseLine() {
+      const spot = this.pass.ty;
+      const line = [...this.offense.slice(0, 5)].sort((a, b) => Math.abs(a.y - spot) - Math.abs(b.y - spot));
+      for (const o of line.slice(0, 3)) {
+        if (o.mark && o.mark.engaged === o) o.mark.engaged = null;
+        o.released = true; o.mark = null; o.blocking = false;
+      }
+      for (const d of this.defense) if (d.engaged?.released) d.engaged = null;
     }
 
     giveBallTo(player, how) {
@@ -456,7 +600,7 @@
       for (const d of this.defense) {
         let delay = how === "handoff" ? rand(...TUNING.runRead) : rand(0.1, 0.32);
         if (how === "handoff" && this.crease) delay += rand(...TUNING.creaseDelay);
-        if (how === "handoff" && this.play.draw && d.pos !== "DL") delay += rand(0.3, 0.55);   // drew the back seven out of the box
+        if (how === "handoff" && (this.play.draw || this.play.misdirect) && d.pos !== "DL") delay += rand(0.3, 0.55);   // drew the back seven out of the box
         d.react = d.shoot ? 0 : Math.max(d.react, d.pos === "DL" ? 0.1 : delay);
       }
     }
@@ -565,6 +709,7 @@
       }
       this.ball.state = "air";
       this.aim = null;
+      if (this.play.screen) this.releaseLine();
       this.stats.attempts++;
       for (const d of this.defense) d.ballReact = (rand(0.28, 0.55) + (d.job === "man" ? 0.1 : 0)) * this.reactScale(d);
       this.scoutThrow();
@@ -668,8 +813,11 @@
         const vx = input.x / l * top * (input.x < 0 ? 0.65 : 1);
         drive(qb, vx, input.y / l * top, dt);
       } else if (this.dropback) {
-        seek(qb, this.dropback.x, this.dropback.y, dt, qb.speed * 0.8);
-        if (dist(qb, this.dropback) < 0.15) this.dropback = null;
+        if (this.dropDelay > 0) { this.dropDelay -= dt; drive(qb, 0, 0, dt); }      // selling the run fake
+        else {
+          seek(qb, this.dropback.x, this.dropback.y, dt, qb.speed * this.dropSpeed);
+          if (dist(qb, this.dropback) < 0.15) this.dropback = null;
+        }
       } else drive(qb, 0, 0, dt);
       qb.x = Math.max(-9, qb.x);
       qb.y = clamp(qb.y, 1, FIELD_W - 1);
@@ -707,7 +855,7 @@
       p.slow = Math.max(0, p.slow - dt);
       p.grace = Math.max(0, p.grace - dt);
       const speed = p.speed * TUNING.carrierSpeed * (p.slow > 0 ? 0.6 : 1) * (this.wrap ? TUNING.tackleDrag : 1) *
-        (p === this.qb && this.isScrambling() ? TUNING.scrambleBoost : 1);
+        (p === this.qb && this.isScrambling() ? TUNING.scrambleBoost : 1) * (p === this.qb && p.how === "handoff" ? TUNING.keeperBoost * (this.play.sneak ? 0.6 : 1) : 1);
       // With nobody in front of him, a carrier hits another gear.
       const daylight = p.x > this.ballOn + 3 && !this.defense.some(d => d.stun <= 0 && !d.engaged &&
         d.x > p.x - 0.5 && dist(d, p) < TUNING.openFieldRange);
@@ -753,7 +901,7 @@
         if (!blocksNow) continue;
 
         let target = o.mark;
-        const valid = d => d && d.stun <= 0 && d.immune <= 0 && !claimed.has(d);
+        const valid = d => d && d.stun <= 0 && d.immune <= 0 && !claimed.has(d) && d !== this.readDef;
         const range = this.play.type === "run" ? 11 : isLineman ? 8 : 7;
         if (!valid(target) || dist(o, target) > range) {
           const focus = runner || (isLineman ? this.qb : o);
@@ -871,6 +1019,16 @@
     // Pass rushers go for the ball. Everyone else stays in coverage until
     // someone actually crosses the line of scrimmage or the ball is thrown.
     assignmentMove(d, dt) {
+      // Run fakes pull linebackers and safeties toward the line of scrimmage.
+      if (d.bite > 0 && !this.carrier && this.ball.state === "qb") {
+        d.bite -= dt;
+        return seek(d, this.ballOn + 1.4, d.y, dt, d.speed * 0.6, false);
+      }
+      // The end who is being read either crashes down at the back or stays home.
+      if (d.reading && !this.carrier && this.ball.state === "qb") {
+        if (d.reading.crash) return seek(d, this.ballOn - 3.5, MID - 1.3, dt, d.speed, false);
+        return seek(d, this.ballOn + 0.8, d.y, dt, d.speed * 0.5, false);
+      }
       // A defender who shot his gap heads straight into the backfield.
       if (d.shoot && !this.carrier && this.ball.state === "qb") return seek(d, this.rb.x, this.rb.y, dt, d.speed, false);
       if (d.job === "rush") {
@@ -1003,9 +1161,10 @@
         if (dist(d, c) > reach) continue;
         if (c.diveTime > 0) return this.downed("TACKLED", true);
         const deepMan = c.how === "handoff" && (d.pos === "S" || d.pos === "CB");
-        const miss = c.jukeTime > 0 ? TUNING.jukeMiss : d.engaged ? 0.75 : c === this.qb ? 0.05
+        const scrambler = c === this.qb && c.how !== "handoff";     // a designed keeper breaks tackles like a back
+        const miss = c.jukeTime > 0 ? TUNING.jukeMiss : d.engaged ? 0.75 : scrambler ? 0.05
           : 0.13 + (deepMan ? TUNING.openFieldMiss : 0);
-        if (Math.random() < (c === this.qb ? miss : this.tackleMiss(d, c, miss))) {
+        if (Math.random() < (scrambler ? miss : this.tackleMiss(d, c, miss))) {
           d.stun = 0.95; d.engaged = null; c.slow = c.jukeTime > 0 || (deepMan && this.crease) ? 0 : 0.3;
           this.message = c.jukeTime > 0 ? "Juked him!" : "Broke a tackle!";
           continue;
@@ -1057,7 +1216,7 @@
     downed(title, inBounds) {
       this.wrap = null;
       const c = this.carrier;
-      if (c === this.qb && c.how !== "sack" && c.x < this.ballOn) { c.how = "sack"; title = "SACKED!"; }
+      if (c === this.qb && c.how !== "sack" && c.how !== "handoff" && c.x < this.ballOn) { c.how = "sack"; title = "SACKED!"; }
       if (this.conversion) return this.finishConversion(false, "Stopped short.");
       if (c.x <= 0) {
         this.awayScore += 2;
@@ -1244,7 +1403,7 @@
     getHint() {
       switch (this.state) {
         case "ready": {
-          let hint = this.menu.open ? "←/→ FORMATION  •  ↑/↓ PLAY  •  1-9 QUICK PICK  •  F FLIP  •  E SELECT" : "E: SNAP  •  Q: PLAYBOOK  •  F: FLIP PLAY";
+          let hint = this.menu.open ? "←/→ OFFENSE  •  ↑/↓ PLAY  •  1-0 QUICK PICK  •  F FLIP  •  E SELECT" : "E: SNAP  •  Q: PLAYBOOK  •  F: FLIP PLAY";
           if (this.down === 4 && !this.conversion) hint += "  •  P: PUNT";
           if (this.canKick()) hint += `  •  K: ${this.fieldGoalDistance()}-YD FIELD GOAL`;
           return hint;
@@ -1254,6 +1413,8 @@
             ? "RUNNING:  W/S STEER  •  A SLOW  •  SHIFT: SCRAMBLE  •  SPACE DIVE"
             : "RUNNING:  W/S STEER  •  A SLOW  •  SPACE DIVE";
           if (this.ball.state === "air") return "BALL IN THE AIR";
+          if (this.play.rpo) return "RPO:  CLICK TO THROW NOW  •  OR WAIT FOR THE HANDOFF";
+          if (this.play.type === "run") return this.play.read ? "READ OPTION  •  CLICK TO THROW  •  WASD: MOVE" : "HANDOFF COMING  •  CLICK TO THROW";
           return `MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE  •  SHIFT: SCRAMBLE`;
         case "over": return "E: CONTINUE";
         case "pat": return "K: EXTRA POINT  •  E: GO FOR TWO";
@@ -1264,7 +1425,7 @@
     }
   }
 
-  window.FootballCore = { PLAYS, FORMATIONS, ROUTES, buildRoute, layout, playNamed, MID, FIELD_W, clamp, dist, rand, drive, seek, TUNING };
+  window.FootballCore = { PLAYS, FORMATIONS, OFFENSES, QUICK, ROUTES, buildRoute, layout, playNamed, MID, FIELD_W, clamp, dist, rand, drive, seek, TUNING };
   window.FootballGame = FootballGame;
   window.FIELD_W = FIELD_W;
 })();

@@ -18,12 +18,22 @@
   };
 
   // ---- Team identities (one offense and one defense are rolled per game) ----
+  // The four offensive systems (the same ones in your playbook). `w` multiplies how often each call is picked:
+  //   inside/outside/draw/sneak = runs, qbrun = designed QB runs, quick/mid/deep = dropback throws,
+  //   pa = play-action, screen = screens.
   const OFF = {
-    "AIR RAID":       { pass: 0.66, deep: 0.24, run: 0.92, line: 0.96, qb: 1.14, aggr: 0.5, note: "throws early and deep" },
-    "GROUND & POUND": { pass: 0.40, deep: 0.14, run: 1.12, line: 1.10, qb: 0.95, aggr: 0.7, note: "runs the ball and goes for it on 4th" },
-    "WEST COAST":     { pass: 0.58, deep: 0.10, run: 0.98, line: 1.00, qb: 1.06, aggr: 0.3, note: "short timing throws" },
-    "SPREAD OPTION":  { pass: 0.50, deep: 0.18, run: 1.08, line: 0.98, qb: 1.00, aggr: 0.6, note: "mixes the run and pass" },
-    "BALANCED":       { pass: 0.52, deep: 0.20, run: 1.00, line: 1.00, qb: 1.00, aggr: 0.4, note: "no real weakness" }
+    "SHANAHAN / McVAY": { pass: 0.54, deep: 0.18, run: 1.06, line: 1.04, qb: 1.04, aggr: 0.45,
+      w: { outside: 1.6, inside: 1.1, pa: 2.8, screen: 1.1, draw: 0.6, qbrun: 0.2, deep: 0.9 },
+      note: "outside zone, motion, bootlegs and crossers off play-action" },
+    "REID / SPREAD WEST COAST": { pass: 0.60, deep: 0.13, run: 0.96, line: 0.98, qb: 1.14, aggr: 0.5,
+      w: { quick: 1.25, screen: 2.0, mid: 1.15, draw: 1.2, pa: 0.9, qbrun: 0.5, outside: 0.8 },
+      note: "spread spacing, RPOs, screens and layered throws" },
+    "CONCEPT-DRIVEN / MULTIPLE": { pass: 0.54, deep: 0.18, run: 1.03, line: 1.06, qb: 1.06, aggr: 0.4,
+      w: { inside: 1.35, mid: 1.2, pa: 1.7, screen: 1.0, draw: 0.9, qbrun: 0.2, outside: 0.8 },
+      note: "personnel mismatches, duo and counter, play-action shots" },
+    "QB-CENTRIC OPTION & POWER": { pass: 0.44, deep: 0.24, run: 1.12, line: 1.04, qb: 0.98, aggr: 0.75,
+      w: { qbrun: 3.4, sneak: 1.4, inside: 1.15, pa: 1.4, deep: 1.3, quick: 0.8, screen: 0.5, mid: 0.9 },
+      note: "the QB runs, power runs set up vertical shots" }
   };
   // The four macro defensive systems. Each one is a different mix of alignment, pass-rush design and coverage:
   //   blitz/man/shell2 = base odds of sending extra rushers / playing man / showing two safeties high
@@ -236,6 +246,8 @@
     updateThrowReaction(dt) {
       const p = this.pass, spot = { x: p.tx, y: p.ty }, taken = new Set();
       const jobs = this.receivers.filter(r => r !== this.qb && !p.hawks.includes(r) && !r.protecting && r.stun <= 0);
+      // On a screen the released linemen get out in front of the catch too.
+      if (this.play.screen) for (const o of this.offense.slice(0, 5)) if (o.released && o.stun <= 0) jobs.push(o);
       // Closest threats to the catch point first.
       const threats = this.defense.filter(d => d.stun <= 0 && d.immune <= 0 && d.job !== "rush" && dist(d, spot) < 20)
         .sort((a, b) => dist(a, spot) - dist(b, spot));
@@ -396,7 +408,7 @@
 
     // What the user's defense shows the CPU quarterback before the snap.
     homeLook(s) {
-      const mem = this.opp.mem, runRate = (mem.inside?.n || 0) + (mem.outside?.n || 0) + (mem.draw?.n || 0), passRate = (mem.quick?.n || 0) + (mem.mid?.n || 0) + (mem.deep?.n || 0);
+      const mem = this.opp.mem, runRate = (mem.inside?.n || 0) + (mem.outside?.n || 0) + (mem.draw?.n || 0) + (mem.qbrun?.n || 0), passRate = (mem.quick?.n || 0) + (mem.mid?.n || 0) + (mem.deep?.n || 0) + (mem.pa?.n || 0);
       const passHeavy = passRate > runRate * 1.5 && passRate > 3;
       let blitz = 0.13 + (s.toGo >= 8 && s.down >= 3 ? 0.1 : 0);
       let box = s.toGo <= 2 ? 8 : passHeavy ? 6 : 7;
@@ -407,30 +419,31 @@
     // Play selection: down, distance, field position, score, clock, team identity, and what's working.
     oppCall(s, look) {
       const o = this.oppTeam.off, p = o.pass, d = o.deep;
-      const w = { sneak: 0, inside: (1 - p) * 0.55, outside: (1 - p) * 0.3, draw: (1 - p) * 0.15 + 0.02,
-                  quick: p * (1 - d) * 0.5, mid: p * (1 - d) * 0.43, screen: p * (1 - d) * 0.07 + 0.01, deep: p * d };
-      const run = k => { w.inside *= k; w.outside *= k; w.draw *= k; w.sneak *= k; }, pass = k => { w.quick *= k; w.mid *= k; w.deep *= k; w.screen *= k; };
+      const w = { sneak: 0, inside: (1 - p) * 0.5, outside: (1 - p) * 0.27, draw: (1 - p) * 0.13 + 0.02, qbrun: (1 - p) * 0.1,
+                  quick: p * (1 - d) * 0.42, mid: p * (1 - d) * 0.3, pa: p * (1 - d) * 0.15, screen: p * (1 - d) * 0.13 + 0.01, deep: p * d };
+      for (const k in o.w) w[k] *= o.w[k];     // this offense's identity
+      const run = k => { w.inside *= k; w.outside *= k; w.draw *= k; w.sneak *= k; w.qbrun *= k; }, pass = k => { w.quick *= k; w.mid *= k; w.deep *= k; w.screen *= k; w.pa *= k; };
       if (s.down === 1) run(1.15);
-      if (s.toGo <= 2) { w.sneak = 0.2 + (s.toGo <= 1 ? 0.2 : 0); run(1.3); w.deep *= 0.3; }
+      if (s.toGo <= 2) { w.sneak = (0.2 + (s.toGo <= 1 ? 0.2 : 0)) * (o.w.sneak || 1); run(1.3); w.deep *= 0.3; w.pa *= 1.4; }
       if (s.down >= 2 && s.toGo >= 8) { run(0.35); w.draw *= 1.8; pass(1.7); w.deep *= 1.1; }
       else if (s.toGo >= 5 && s.down >= 3) { run(0.6); pass(1.4); }
-      if (s.ytg <= 12) { w.deep *= 0.2; w.mid *= 0.8; }
+      if (s.ytg <= 12) { w.deep *= 0.2; w.mid *= 0.8; w.pa *= 1.1; }
       if (s.ytg <= 3) { run(1.6); pass(0.6); }
       if (s.x <= 8) { run(1.3); w.deep *= 0.3; }
-      if (s.hurry) { run(0.3); w.draw = w.inside = 0.0; pass(1.7); w.deep *= 1.4; w.quick *= 1.3; }
+      if (s.hurry) { run(0.3); w.draw = w.inside = w.qbrun = 0.0; pass(1.7); w.deep *= 1.4; w.quick *= 1.3; w.pa *= 0.4; }
       if (s.kill) { run(2.0); pass(0.45); w.deep *= 0.2; }
       else if (s.diff <= -9 && s.left < 400) { pass(1.4); run(0.7); }
       if (s.left < 6 && s.half) { for (const k in w) w[k] = 0; w.deep = 1; }
       const plan = this.opp.plan; if (plan) for (const k in plan.mods) w[k] *= plan.mods[k];
       // Adapt to what is actually working this game.
       for (const k in w) {
-        const m = this.opp.mem[k], E = { sneak: 3, inside: 4.1, outside: 4.4, draw: 4.2, quick: 5.2, mid: 7.2, screen: 5, deep: 8.5 }[k];
+        const m = this.opp.mem[k], E = { sneak: 3, inside: 4.1, outside: 4.4, draw: 4.2, qbrun: 5.2, quick: 5.2, mid: 7.2, pa: 8, screen: 5, deep: 8.5 }[k];
         if (m && m.n >= 2.5) w[k] *= clamp(1 + (m.y / m.n - E) / E * 0.8, 0.55, 1.5);
       }
       // A quarterback who reads the defense steers toward the weak spot.
       if (look) {
-        if (look.blitz) { w.screen *= 2.4; w.quick *= 1.6; w.draw *= 1.6; w.deep *= 0.55; w.mid *= 0.8; }
-        if (look.box >= 8) { run(0.6); pass(1.4); }
+        if (look.blitz) { w.screen *= 2.4; w.quick *= 1.6; w.draw *= 1.6; w.deep *= 0.55; w.mid *= 0.8; w.pa *= 0.7; w.qbrun *= 1.3; }
+        if (look.box >= 8) { run(0.6); pass(1.4); w.pa *= 1.2; }
         else if (look.box <= 6) { run(1.4); }
         if (look.shell === 2) { w.deep *= 0.75; w.outside *= 1.2; w.mid *= 0.9; w.quick *= 1.1; } else { w.deep *= 1.2; w.mid *= 1.1; }
         if (look.man) { w.mid *= 1.15; w.screen *= 1.2; }
@@ -444,12 +457,12 @@
     // Resolve one CPU play. Returns yards, clock, and text.
     oppPlay(call, look, s, read) {
       const o = this.oppTeam.off, D = look.D, hurry = s.hurry, kill = s.kill;
-      const NAME = { sneak: "QB sneak", inside: "inside run", outside: "outside run", draw: "draw", quick: "quick pass", mid: "intermediate pass", screen: "screen pass", deep: "deep pass" };
+      const NAME = { sneak: "QB sneak", inside: "inside run", outside: "outside run", draw: "draw", qbrun: "QB run", quick: "quick pass", mid: "intermediate pass", pa: "play-action pass", screen: "screen pass", deep: "deep pass" };
       const res = { yds: 0, sec: 6, text: "", call };
       const bump = read ? " (QB audible)" : "";
-      if (["sneak", "inside", "outside", "draw"].includes(call)) {
-        let m = { sneak: 2.3, inside: 4.5, outside: 4.9, draw: 4.6 }[call] * o.run / D + (7 - look.box) * 0.7;
-        if (look.blitz) m += call === "draw" ? 2.2 : -0.4;
+      if (["sneak", "inside", "outside", "draw", "qbrun"].includes(call)) {
+        let m = { sneak: 2.3, inside: 4.5, outside: 4.9, draw: 4.6, qbrun: 5.4 }[call] * o.run / D + (7 - look.box) * 0.7;
+        if (look.blitz) m += call === "draw" ? 2.2 : call === "qbrun" ? 1.0 : -0.4;
         if (call === "outside" && look.shell === 2) m += 0.4;
         let y = m + gauss() * 2.9;
         if (chance(0.07)) y += rand(7, 24);
@@ -462,7 +475,8 @@
       }
       // Passing: pressure, throw-aways, completions, interceptions.
       const P = { quick: { comp: 0.76, mean: 6, sd: 3.5, int: 0.012, pr: 0.45 }, screen: { comp: 0.8, mean: 5.5, sd: 6, int: 0.008, pr: 0.35 },
-                  mid: { comp: 0.63, mean: 12, sd: 5, int: 0.027, pr: 1 }, deep: { comp: 0.4, mean: 24, sd: 8, int: 0.055, pr: 1.25 } }[call];
+                  mid: { comp: 0.63, mean: 12, sd: 5, int: 0.027, pr: 1 }, deep: { comp: 0.4, mean: 24, sd: 8, int: 0.055, pr: 1.25 },
+                  pa: { comp: 0.64, mean: 14, sd: 6.5, int: 0.024, pr: 0.8 } }[call];
       let pressure = clamp((look.blitz ? 0.42 : 0.24) / o.line * P.pr * (D > 1 ? 1.05 : 0.95), 0.04, 0.75);
       if (read && look.blitz && (call === "quick" || call === "screen")) pressure *= 0.7;   // hot read beats the blitz
       let comp = P.comp * (0.88 + 0.12 * o.qb), intr = P.int * clamp(1.5 - 0.5 * o.qb, 0.7, 1.3), mean = P.mean;
@@ -475,6 +489,7 @@
       } else if (!look.blitz) {                                          // Man press: wins quick throws, beaten by crossers and shots
         if (call === "quick") comp -= 0.04; else if (call === "mid") { comp += 0.04; mean += 0.6; } else if (call === "deep") comp += 0.05;
       }
+      if (call === "pa") { if (look.box >= 7) { comp += 0.05; mean += 2.5; } else mean -= 1; }   // linebackers bite on the fake
       if (look.blitz) { if (call === "quick") { comp += 0.02; mean += 0.6; } if (call === "screen") mean += 4; if (call === "deep") comp += 0.02; }
       const pressured = chance(pressure);
       res.sec = hurry ? rand(3, 4.5) : kill ? rand(5.5, 7) : rand(5, 6.5);
@@ -485,7 +500,7 @@
         comp *= 0.62; intr += 0.025;
       }
       comp = clamp(comp / (0.5 + D * 0.5), 0.12, 0.9);
-      if (chance(intr / D)) { res.turnover = true; res.spotDepth = { quick: 6, screen: 0, mid: 13, deep: 28 }[call]; res.text = `${NAME[call]} INTERCEPTED${bump}`; return res; }
+      if (chance(intr / D)) { res.turnover = true; res.spotDepth = { quick: 6, screen: 0, mid: 13, pa: 15, deep: 28 }[call]; res.text = `${NAME[call]} INTERCEPTED${bump}`; return res; }
       if (!chance(comp)) { res.sec = hurry ? 2 : rand(2, 3); res.text = `${NAME[call]} incomplete${pressured ? " (pressured)" : ""}`; return res; }
       let y = mean / (0.5 + D * 0.5) + gauss() * P.sd;
       if (call === "screen" && chance(0.1)) y += rand(10, 25);
@@ -509,7 +524,7 @@
       if (o.stall < 2) return o.plan ? null : null;
       o.stall = 0;
       const ypp = k => (mem[k] && mem[k].n >= 2) ? mem[k].y / mem[k].n : null;
-      const runY = [ypp("inside"), ypp("outside")].filter(v => v !== null), passY = [ypp("quick"), ypp("mid"), ypp("deep")].filter(v => v !== null);
+      const runY = [ypp("inside"), ypp("outside"), ypp("qbrun")].filter(v => v !== null), passY = [ypp("quick"), ypp("mid"), ypp("deep"), ypp("pa")].filter(v => v !== null);
       const avg = a => a.length ? a.reduce((p, q) => p + q, 0) / a.length : 5;
       let plan;
       if ((o.sacks || 0) > 1.2) plan = { name: "QUICK GAME", mods: { quick: 1.7, screen: 2, deep: 0.5, mid: 0.9 } };

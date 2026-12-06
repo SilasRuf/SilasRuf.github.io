@@ -124,7 +124,7 @@
         if (d.engaged && !d.engaged.blocking) d.engaged = null;
       }
 
-      const blockers = this.offense.slice(0, 5);
+      const blockers = this.offense.slice(0, 5).filter(o => !o.released);   // linemen released on a screen are not in the pocket
       if (this.rb.protecting) this.updateBackProtection(blockers);
       for (const o of blockers) {
         o.blocking = true;
