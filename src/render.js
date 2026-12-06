@@ -141,7 +141,7 @@
       }
       // Run lane for the back.
       if (g.play.type === "run") {
-        const gapY = FIELD_W / 2 - g.play.gap;
+        const gapY = g.runLane;
         c.strokeStyle = "rgba(255,216,61,.9)"; c.lineWidth = 3;
         c.beginPath(); c.moveTo(this.sx(g.ballOn - 4.6), this.sy(FIELD_W / 2 - 1.3));
         c.lineTo(this.sx(g.ballOn), this.sy(gapY)); c.lineTo(this.sx(g.ballOn + 9), this.sy(gapY)); c.stroke();
@@ -261,21 +261,14 @@
     drawOverlay() {
       const g = this.game, mid = W / 2, green = "#b8ed75";
       if (g.state === "ready") {
-        const label = g.conversion ? "TWO-POINT TRY" : `${g.getDownText()}  •  ${g.getYardText()}`;
-        this.panel(mid - 185, 6, 370, 50);
-        this.text(`${g.play.name} (${g.play.type.toUpperCase()})`, mid, 28, 17, green);
-        this.text(label, mid, 46, 12);
-        this.drawPlaybook();
-      } else if (g.state === "defcall") {
-        const calls = window.FootballAI.DEF_CALLS, top = 120;
-        this.panel(mid - 250, top, 500, 74 + calls.length * 44);
-        this.text("AWAY POSSESSION", mid, top + 28, 14, "#ffd83d");
-        this.text("CALL YOUR DEFENSE", mid, top + 54, 20, green);
-        calls.forEach((c, i) => {
-          this.text(`${i + 1}  ${c.name}`, mid - 70, top + 94 + i * 44, 16);
-          this.text(c.blurb, mid + 90, top + 94 + i * 44, 12, "#cfd8c0");
-        });
-        this.text("E: let the assistant call it", mid, top + 70 + calls.length * 44, 12, green);
+        if (g.menu.open) this.drawPlaycall();
+        else {
+          const form = window.FootballCore.FORMATIONS[g.formIndex];
+          const label = g.conversion ? "TWO-POINT TRY" : `${g.getDownText()}  •  ${g.getYardText()}`;
+          this.panel(mid - 200, 6, 400, 50);
+          this.text(`${g.play.name} (${g.play.type.toUpperCase()})${g.flip ? "  FLIPPED" : ""}`, mid, 28, 17, green);
+          this.text(`${form.name}  •  ${label}`, mid, 46, 12);
+        }
       } else if (g.state === "over") {
         this.panel(mid - 200, 60, 400, 76);
         this.text(g.result.title, mid, 92, 24, green);
@@ -293,7 +286,7 @@
         if (d.intro) this.text(d.intro, mid, top + 24, 13, "#ffd83d");
         this.text(`AWAY POSSESSION  •  ${d.team || ""}`, mid, top + 48, 13);
         this.text(d.title + (d.points ? `  +${d.points}` : ""), mid, top + 82, 26, d.points ? "#ff8a7d" : green);
-        this.text(`Started at their ${d.start}  •  ${d.used}s off the clock  •  Your D: ${d.defName || "-"}`, mid, top + 106, 12);
+        this.text(`Started at their ${d.start}  •  ${d.used}s off the clock`, mid, top + 106, 12);
         plays.forEach((line, i) => this.text(line, mid, top + 130 + i * 17, 11));
         if (d.plan) this.text(d.plan, mid, top + 134 + plays.length * 17, 12, "#ffd83d");
         this.text(`HOME ${g.score}  —  ${g.awayScore} AWAY`, mid, top + 156 + plays.length * 17, 15);
@@ -310,17 +303,118 @@
       }
     }
 
-    // Playbook strip along the bottom: press 1-6 (or Q) to change the play before the snap.
-    drawPlaybook() {
-      const c = this.ctx, g = this.game, plays = window.FootballCore.PLAYS, n = plays.length;
-      const bw = 112, gap = 8, x0 = (W - (n * bw + (n - 1) * gap)) / 2, y = H - 58;
-      plays.forEach((p, i) => {
-        const x = x0 + i * (bw + gap), on = i === g.playIndex;
-        c.fillStyle = on ? "rgba(184,237,117,.92)" : "rgba(5,12,8,.84)"; c.fillRect(x, y, bw, 46);
-        c.strokeStyle = "#b8ed75"; c.lineWidth = 2; c.strokeRect(x, y, bw, 46);
-        this.text(`${i + 1}  ${p.name}`, x + bw / 2, y + 20, 11, on ? "#0b1a10" : "#f3f5e9");
-        this.text(p.type.toUpperCase(), x + bw / 2, y + 37, 10, on ? "#0b1a10" : "#9fb58a");
+    // The playcall screen: pick a formation (left/right), then a play (up/down), with the
+    // play drawn as route art on the right. Same flow as ESPN NFL 2K5's playbook.
+    drawPlaycall() {
+      const c = this.ctx, g = this.game, core = window.FootballCore;
+      const forms = core.FORMATIONS, m = g.menu, form = forms[m.f];
+      const green = "#b8ed75", dim = "#9fb58a";
+      c.fillStyle = "rgba(4,10,6,.95)"; c.fillRect(16, 10, W - 32, H - 20);
+      c.strokeStyle = green; c.lineWidth = 2; c.strokeRect(16, 10, W - 32, H - 20);
+
+      // Header: situation on the left, score and clock on the right.
+      c.textAlign = "left"; c.font = "bold 20px monospace"; c.fillStyle = green;
+      c.fillText("PLAYCALL", 36, 44);
+      c.font = "bold 14px monospace"; c.fillStyle = "#f3f5e9";
+      const sit = g.conversion ? "TWO-POINT TRY" : `${g.getDownText()}  •  ${g.getYardText()}`;
+      c.fillText(sit, 160, 44);
+      c.textAlign = "right"; c.fillStyle = dim;
+      c.fillText(`HOME ${g.score} - ${g.awayScore} AWAY   Q${g.quarter} ${Math.floor(g.clock / 60)}:${String(g.clock % 60).padStart(2, "0")}`, W - 36, 44);
+      c.textAlign = "left";
+
+      // Formation tabs.
+      const tx = 36, tw = (W - 72) / forms.length;
+      forms.forEach((f, i) => {
+        const on = i === m.f, x = tx + i * tw;
+        c.fillStyle = on ? green : "rgba(255,255,255,.07)"; c.fillRect(x + 2, 62, tw - 4, 30);
+        this.text(f.name, x + tw / 2, 82, 13, on ? "#0b1a10" : "#f3f5e9");
       });
+      this.text(`◄  ${form.note}  ►`, W / 2, 112, 11, dim);
+
+      // Play list.
+      const rowH = 31, y0 = 128, lx = 36, lw = 330;
+      form.plays.forEach((name, i) => {
+        const p = core.playNamed(name), y = y0 + i * rowH, on = i === m.i;
+        c.fillStyle = on ? "rgba(184,237,117,.92)" : "rgba(255,255,255,.06)"; c.fillRect(lx, y, lw, rowH - 4);
+        c.textAlign = "left"; c.font = "bold 14px monospace"; c.fillStyle = on ? "#0b1a10" : "#f3f5e9";
+        c.fillText(`${i + 1}  ${p.name}`, lx + 10, y + 19);
+        c.textAlign = "right"; c.font = "bold 11px monospace";
+        c.fillStyle = on ? "#0b1a10" : p.type === "run" ? "#ffd83d" : "#8fc7ff";
+        c.fillText(p.type.toUpperCase(), lx + lw - 10, y + 19);
+        c.textAlign = "left";
+      });
+
+      // Play art.
+      const play = core.playNamed(form.plays[m.i]);
+      this.drawPlayArt(form, play, 392, 128, W - 36 - 392, 330);
+      this.text(`${play.name}${g.flip ? " (FLIPPED)" : ""}`, 392 + (W - 36 - 392) / 2, 480, 16, green);
+
+      c.fillStyle = "rgba(255,255,255,.08)"; c.fillRect(36, H - 48, W - 72, 26);
+      this.text("←/→ FORMATION    ↑/↓ PLAY    1-9 QUICK PICK    F FLIP    E SELECT", W / 2, H - 30, 12, "#f3f5e9");
+    }
+
+    // One play drawn like a playbook diagram: downfield is up, routes are arrows.
+    drawPlayArt(form, play, bx, by, bw, bh) {
+      const c = this.ctx, g = this.game, core = window.FootballCore;
+      const LOS = 50, top = 27, bottom = -9, S = Math.min(bw / FIELD_W, bh / (top - bottom));
+      const ox = bx + (bw - FIELD_W * S) / 2, oy = by;
+      const px = y => ox + y * S, py = x => oy + (top - (x - LOS)) * S;
+      c.save();
+      c.beginPath(); c.rect(ox, oy, FIELD_W * S, (top - bottom) * S); c.clip();
+      c.fillStyle = "#2c7342"; c.fillRect(ox, oy, FIELD_W * S, (top - bottom) * S);
+      c.fillStyle = "rgba(240,247,228,.35)";
+      for (let d = bottom; d <= top; d += 5) if (d) c.fillRect(ox, py(LOS + d) - 0.5, FIELD_W * S, 1);
+      for (let d = bottom; d <= top; d++) { c.fillRect(px(FIELD_W / 2 - 3), py(LOS + d), 3, 1); c.fillRect(px(FIELD_W / 2 + 3), py(LOS + d), 3, 1); }
+      c.fillStyle = "#58a6ff"; c.fillRect(ox, py(LOS) - 1, FIELD_W * S, 2);
+
+      const at = core.layout(form, LOS, g.flip);
+      const colors = { X: "#6fe3ff", H: "#ffa94d", Y: "#ff8fd0", Z: "#c8ff6f", RB: "#ffe45c" };
+      const arrow = (pts, color, width, sit) => {
+        c.strokeStyle = color; c.fillStyle = color; c.lineWidth = width; c.lineJoin = "round";
+        c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(px(y), py(x)) : c.moveTo(px(y), py(x))); c.stroke();
+        const [x1, y1] = pts[pts.length - 2], [x2, y2] = pts[pts.length - 1];
+        const ang = Math.atan2(py(x2) - py(x1), px(y2) - px(y1)), ex = px(y2), ey = py(x2);
+        if (sit) { c.beginPath(); c.moveTo(ex + Math.sin(ang) * 6, ey - Math.cos(ang) * 6); c.lineTo(ex - Math.sin(ang) * 6, ey + Math.cos(ang) * 6); c.stroke(); return; }
+        c.beginPath(); c.moveTo(ex, ey);
+        c.lineTo(ex - Math.cos(ang - 0.45) * 9, ey - Math.sin(ang - 0.45) * 9);
+        c.lineTo(ex - Math.cos(ang + 0.45) * 9, ey - Math.sin(ang + 0.45) * 9); c.closePath(); c.fill();
+      };
+
+      // Routes and blocks.
+      for (const role of ["X", "H", "Y", "Z", "RB"]) {
+        const name = play[role], from = at[role];
+        if (name === "block") {
+          c.strokeStyle = "#e8ecf2"; c.lineWidth = 3;
+          c.beginPath(); c.moveTo(px(from.y) - 5, py(from.x + 2.2)); c.lineTo(px(from.y) + 5, py(from.x + 2.2)); c.stroke();
+          continue;
+        }
+        if (play.type === "run" && role === "RB") continue;
+        let pts = core.buildRoute(name, from.x, from.y, LOS);
+        pts = [[from.x, from.y], ...pts];
+        const sit = !!core.ROUTES[name]?.sit;
+        if (!sit && pts.length >= 2) {            // routes keep running their last direction
+          const [ax, ay] = pts[pts.length - 2], [bx2, by2] = pts[pts.length - 1];
+          const len = Math.hypot(bx2 - ax, by2 - ay) || 1;
+          if (bx2 - LOS < 30) pts.push([bx2 + (bx2 - ax) / len * 3, Math.max(1, Math.min(FIELD_W - 1, by2 + (by2 - ay) / len * 3))]);
+        }
+        arrow(pts, colors[role], 2.5, sit);
+      }
+      if (play.type === "run") {
+        const rb = at.RB, laneY = Math.max(3, Math.min(FIELD_W - 3, FIELD_W / 2 - (g.flip ? -1 : 1) * play.gap));
+        arrow([[rb.x, rb.y], [LOS - 4.6, FIELD_W / 2 - 1.3], [LOS, laneY], [LOS + 9, laneY]], colors.RB, 4, false);
+      }
+
+      // Players.
+      const dot = (x, y, fill, label) => {
+        c.fillStyle = fill; c.beginPath(); c.arc(px(y), py(x), 6.5, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = "#0b120e"; c.lineWidth = 1.5; c.stroke();
+        if (label) { c.font = "bold 9px monospace"; c.textAlign = "center"; c.fillStyle = "#0b120e"; c.fillText(label, px(y), py(x) + 3); c.textAlign = "left"; }
+      };
+      for (const dy of [-5.2, -2.6, 0, 2.6, 5.2]) dot(LOS - 0.7, FIELD_W / 2 + dy, "#f3f5e9");
+      dot(LOS - 5, FIELD_W / 2, "#ffd83d", "Q");
+      for (const role of ["X", "H", "Y", "Z", "RB"]) dot(at[role].x, at[role].y, colors[role], role === "RB" ? "R" : role);
+      c.restore();
+      c.strokeStyle = "#b8ed75"; c.lineWidth = 1; c.strokeRect(ox, oy, FIELD_W * S, (top - bottom) * S);
     }
 
     drawKick() {

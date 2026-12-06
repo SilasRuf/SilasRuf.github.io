@@ -83,7 +83,7 @@
       if (front.length === 4 && Math.random() < POCKET.stuntChance) this.setupStunt(front, line);
 
       const rb = this.rb;
-      rb.protecting = rb.assignment === "check";
+      rb.protecting = rb.assignment === "check" && rb.x < this.ballOn - 3;   // a back split wide runs his route instead
     },
 
     newRush(move, edge, side) {

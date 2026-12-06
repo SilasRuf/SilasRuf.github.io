@@ -60,28 +60,88 @@
   // Route points are [yards downfield, yards toward the nearest sideline]
   // measured from where the player lines up. A negative second value breaks inside.
   const ROUTES = {
-    go:     { pts: [[40, 0]] },
-    seam:   { pts: [[6, -1], [40, -1]] },
-    slant:  { pts: [[3, 0], [12, -9]] },
-    out:    { pts: [[8, 0], [8.5, 8]] },
-    in:     { pts: [[10, 0], [10.5, -14]] },
-    curl:   { pts: [[10, 0], [8, -1.5]], sit: true },
-    post:   { pts: [[11, 0], [26, -11]] },
-    corner: { pts: [[10, 0], [22, 9]] },
-    drag:   { pts: [[2, 0], [5, -22]] },
-    flat:   { pts: [[1, 4], [4, 13]] },
-    swing:  { pts: [[-1, 6], [3, 12]] },
-    check:  { pts: [[4, 2]], sit: true }
+    go:       { pts: [[40, 0]] },
+    fade:     { pts: [[40, 6]] },
+    seam:     { pts: [[6, -1], [40, -1]] },
+    slant:    { pts: [[3, 0], [12, -9]] },
+    out:      { pts: [[8, 0], [8.5, 8]] },
+    deepout:  { pts: [[14, 0], [14.5, 10]] },
+    in:       { pts: [[10, 0], [10.5, -14]] },
+    curl:     { pts: [[10, 0], [8, -1.5]], sit: true },
+    hitch:    { pts: [[6, 0], [4.5, -1]], sit: true },
+    comeback: { pts: [[14, 0], [11, 2.5]], sit: true },
+    post:     { pts: [[11, 0], [26, -11]] },
+    corner:   { pts: [[10, 0], [22, 9]] },
+    drag:     { pts: [[2, 0], [5, -22]] },
+    cross:    { pts: [[6, 0], [12, -30]] },
+    flat:     { pts: [[1, 4], [4, 13]] },
+    swing:    { pts: [[-1, 6], [3, 12]] },
+    wheel:    { pts: [[0.5, 5], [8, 12], [40, 13]] },
+    check:    { pts: [[4, 2]], sit: true }
   };
 
+  // Base plays. `gap` is how far (in yards, toward the y = 0 sideline) the back aims on a run;
+  // `delay` holds the handoff, and `draw` fools the defense into dropping back first.
+  const P = (name, type, X, Z, H, Y, RB, extra = {}) => ({ name, type, X, Z, H, Y, RB, ...extra });
+  const B = "block";
   const PLAYS = [
-    { name: "SLANTS",      type: "pass", X: "slant", Z: "slant", H: "out",    Y: "curl", RB: "swing" },
-    { name: "VERTICALS",   type: "pass", X: "go",    Z: "go",    H: "seam",   Y: "seam", RB: "check" },
-    { name: "SMASH",       type: "pass", X: "curl",  Z: "curl",  H: "corner", Y: "out",  RB: "check" },
-    { name: "MESH",        type: "pass", X: "post",  Z: "in",    H: "drag",   Y: "drag", RB: "flat"  },
-    { name: "HB DIVE",     type: "run",  X: "block", Z: "block", H: "block",  Y: "block", RB: "mesh", gap: 0 },
-    { name: "HB SWEEP",    type: "run",  X: "block", Z: "block", H: "block",  Y: "block", RB: "mesh", gap: 11 }
+    P("SLANTS",     "pass", "slant", "slant", "out",    "curl",  "swing"),
+    P("VERTICALS",  "pass", "go",    "go",    "seam",   "seam",  "check"),
+    P("SMASH",      "pass", "curl",  "curl",  "corner", "out",   "check"),
+    P("MESH",       "pass", "post",  "in",    "drag",   "drag",  "flat"),
+    P("HITCHES",    "pass", "hitch", "hitch", "hitch",  "flat",  "check"),
+    P("QUICK OUTS", "pass", "out",   "out",   "slant",  "flat",  "check"),
+    P("CURL FLAT",  "pass", "curl",  "curl",  "flat",   "seam",  "check"),
+    P("FADES",      "pass", "fade",  "fade",  "in",     "out",   "check"),
+    P("DEEP CROSS", "pass", "cross", "go",    "drag",   "seam",  "check"),
+    P("CORNER POST","pass", "corner","post",  "out",    "in",    "flat"),
+    P("FLOOD",      "pass", "curl",  "go",    "corner", "out",   "swing"),
+    P("WHEEL",      "pass", "go",    "comeback","deepout","drag", "wheel"),
+    P("HB DIVE",    "run",  B, B, B, B, "mesh", { gap: 0 }),
+    P("OFF TACKLE", "run",  B, B, B, B, "mesh", { gap: 4 }),
+    P("HB SWEEP",   "run",  B, B, B, B, "mesh", { gap: 11 }),
+    P("HB DRAW",    "run",  B, B, B, B, "mesh", { gap: 2, delay: 0.85, draw: true })
   ];
+  const playNamed = name => PLAYS.find(p => p.name === name);
+
+  // Formations. Positions are [yards behind the line of scrimmage, y across the field];
+  // the left/right look is mirrored by the FLIP button. The QB and line are always the same.
+  const W6 = FIELD_W - 6;
+  const FORMATIONS = [
+    { name: "SHOTGUN", note: "3 wide, TE, back beside QB",
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [1.5, 14.5], Y: [0.8, MID + 7.8], RB: [5.2, MID - 2.8] },
+      plays: ["SLANTS", "VERTICALS", "SMASH", "MESH", "CURL FLAT", "DEEP CROSS", "CORNER POST", "HB DIVE", "HB SWEEP", "HB DRAW"] },
+    { name: "TRIPS", note: "3 receivers to one side",
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [1.5, FIELD_W - 12.5], Y: [0.8, MID + 7.8], RB: [5.2, MID - 2.8] },
+      plays: ["FLOOD", "HITCHES", "QUICK OUTS", "FADES", "SMASH", "WHEEL", "SLANTS", "OFF TACKLE", "HB DRAW"] },
+    { name: "SPLIT BACKS", note: "two backs, TE tight",
+      pos: { X: [0.7, 6], Z: [0.7, W6], H: [5.2, MID + 3], Y: [0.8, MID + 7.8], RB: [5.2, MID - 3] },
+      plays: ["SLANTS", "CURL FLAT", "CORNER POST", "VERTICALS", "QUICK OUTS", "HB DIVE", "OFF TACKLE", "HB SWEEP", "HB DRAW"] },
+    { name: "BUNCH", note: "three tight to one side",
+      pos: { X: [0.7, 6], Z: [0.7, FIELD_W - 8], H: [1.6, FIELD_W - 10.5], Y: [1.0, FIELD_W - 13], RB: [5.2, MID - 2.8] },
+      plays: ["MESH", "SMASH", "DEEP CROSS", "FLOOD", "HITCHES", "WHEEL", "OFF TACKLE", "HB SWEEP"] },
+    { name: "EMPTY", note: "5 wide, no back",
+      pos: { X: [0.7, 4], Z: [0.7, FIELD_W - 4], H: [1.4, 11], Y: [1.4, FIELD_W - 12], RB: [1.4, 18.5] },
+      plays: ["VERTICALS", "HITCHES", "FADES", "DEEP CROSS", "QUICK OUTS", "FLOOD", "WHEEL", "SMASH"] }
+  ];
+
+  // Where one route goes, in field yards, for a player who starts at (x, y).
+  function buildRoute(name, x, y, los) {
+    if (name === "block") return null;
+    if (name === "mesh") return [[los - 4.6, MID - 1.3]];
+    const side = y < MID ? -1 : 1;                 // "outward" direction for this player
+    return ROUTES[name].pts.map(([dx, out]) => [Math.min(108, los + dx), clamp(y + out * side, 2, FIELD_W - 2)]);
+  }
+
+  // Role -> {x, y} for a formation at the given line of scrimmage.
+  function layout(form, los, flip) {
+    const out = {};
+    for (const role in form.pos) {
+      const [back, y] = form.pos[role];
+      out[role] = { x: los - back, y: flip ? FIELD_W - y : y };
+    }
+    return out;
+  }
 
   function makePlayer(team, pos, num, x, y, extra = {}) {
     return {
@@ -154,7 +214,9 @@
       this.ballOn = 25;
       this.firstDownAt = 35;
       this.conversion = false;
-      this.playIndex = 0;
+      this.formIndex = 0;
+      this.flip = false;
+      this.playIndex = PLAYS.indexOf(playNamed(FORMATIONS[0].plays[0]));
       this.ratings = {};
       this.stats = { passYards: 0, rushYards: 0, completions: 0, attempts: 0 };
       this.initAI();
@@ -168,26 +230,29 @@
         if (this.checkPeriodEnd()) return;
       }
       this.runningClock = false;
+      this.flip = false;
+      this.menu = { open: true, f: this.formIndex, i: Math.max(0, FORMATIONS[this.formIndex].plays.indexOf(this.play.name)) };
       this.callDefense();     // adaptive: situation + scouting report (ai.js)
       this.buildFormation();
       this.state = "ready";
       this.stateTime = 0;
       this.message = this.down === 4 && !this.conversion
         ? "4th down. Go for it, punt, or kick."
-        : "Press E to snap the ball.";
+        : "Pick a play.";
     }
 
     buildFormation() {
       const los = this.ballOn, C = MID, play = PLAYS[this.playIndex];
       const cap = x => Math.min(x, 109);
+      const form = FORMATIONS[this.formIndex], at = layout(form, los, this.flip);
       const ol = [-5.2, -2.6, 0, 2.6, 5.2].map((dy, i) =>
         makePlayer("off", "OL", [74, 66, 55, 67, 72][i], los - 0.7, C + dy));
       this.qb = makePlayer("off", "QB", 12, los - 5, C);
-      const rb = makePlayer("off", "RB", 22, los - 5.2, C - 2.8, { role: "RB" });
-      const te = makePlayer("off", "TE", 87, los - 0.8, C + 7.8, { role: "Y" });
-      const x = makePlayer("off", "WR", 11, los - 0.7, 6, { role: "X" });
-      const z = makePlayer("off", "WR", 81, los - 0.7, FIELD_W - 6, { role: "Z" });
-      const h = makePlayer("off", "WR", 13, los - 1.5, 14.5, { role: "H" });
+      const rb = makePlayer("off", "RB", 22, at.RB.x, at.RB.y, { role: "RB" });
+      const te = makePlayer("off", "TE", 87, at.Y.x, at.Y.y, { role: "Y" });
+      const x = makePlayer("off", "WR", 11, at.X.x, at.X.y, { role: "X" });
+      const z = makePlayer("off", "WR", 81, at.Z.x, at.Z.y, { role: "Z" });
+      const h = makePlayer("off", "WR", 13, at.H.x, at.H.y, { role: "H" });
       this.receivers = [x, h, te, z, rb];
       this.rb = rb;
       this.offense = [...ol, this.qb, ...this.receivers];
@@ -201,7 +266,7 @@
       const cb1 = makePlayer("def", "CB", 21, cap(los + 5.5), x.y);
       const cb2 = makePlayer("def", "CB", 24, cap(los + 5.5), z.y);
       const nickel = makePlayer("def", "CB", 29, cap(los + 4.5), h.y + 0.5);
-      const ss = makePlayer("def", "S", 33, cap(los + 7.5), C + 11);
+      const ss = makePlayer("def", "S", 33, cap(los + 7.5), te.y > C ? C + 11 : C - 11);
       const fs = makePlayer("def", "S", 31, cap(los + 13), C - 1);
       this.defense = [...dl, will, mike, cb1, cb2, nickel, ss, fs];
 
@@ -212,8 +277,11 @@
         zone(mike, 6, C + 1);
         zone(fs, 15, C, true);
       } else {
-        zone(cb1, 16, 8, true); zone(cb2, 16, FIELD_W - 8, true); zone(fs, 17, C, true);
-        zone(nickel, 6, 12); zone(ss, 6, FIELD_W - 13);
+        // Corners take the deep thirds on their own side; the nickel and strong safety
+        // take the flats on the side of the slot receiver and the tight end.
+        zone(cb1, 16, cb1.y < cb2.y ? 8 : FIELD_W - 8, true); zone(cb2, 16, cb1.y < cb2.y ? FIELD_W - 8 : 8, true); zone(fs, 17, C, true);
+        const nickelLeft = h.y < te.y;
+        zone(nickel, 6, nickelLeft ? 12 : FIELD_W - 12); zone(ss, 6, nickelLeft ? FIELD_W - 13 : 13);
         zone(will, 7, C - 5); zone(mike, 7, C + 5);
       }
       this.applyDefenseCall();
@@ -229,18 +297,17 @@
 
     assignRoute(rec, play) {
       const name = play[rec.role];
-      const side = rec.y < MID ? -1 : 1;           // "outward" direction for this player
       rec.assignment = name;
       rec.route = null;
-      if (name === "block") return;
-      let pts;
-      if (name === "mesh") pts = [[this.ballOn - 4.6, MID - 1.3]];
-      else pts = ROUTES[name].pts.map(([dx, out]) =>
-        [Math.min(108, this.ballOn + dx), clamp(rec.y + out * side, 2, FIELD_W - 2)]);
+      const pts = buildRoute(name, rec.x, rec.y, this.ballOn);
+      if (!pts) return;
       rec.route = { pts, index: 0, start: [rec.x, rec.y], heading: [1, 0], sit: name === "mesh" || !!ROUTES[name]?.sit };
     }
 
     get play() { return PLAYS[this.playIndex]; }
+
+    // Where the back aims on a run, in field y. FLIP mirrors it.
+    get runLane() { return clamp(MID - (this.flip ? -1 : 1) * (this.play.gap || 0), 3, FIELD_W - 3); }
 
     // ---------- Input ----------
     keyDown(key, repeat = false) {
@@ -248,11 +315,12 @@
       this.keys.add(key);
       if (repeat) return;
       if (this.state === "ready") {
-        if (key === "e") this.snap();
-        else if (key === "q") this.changePlay();
-        else if (/^[1-9]$/.test(key)) this.selectPlay(+key - 1);
-        else if (key === "p") this.punt();
+        if (key === "p") this.punt();
         else if (key === "k") this.startKick("fg");
+        else if (this.menu.open) this.menuKey(key);
+        else if (key === "e") this.snap();
+        else if (key === "q") this.openMenu();
+        else if (key === "f") this.flipPlay();
       } else if (this.state === "live") {
         if (key === " ") this.dive();
       } else if (this.state === "over") {
@@ -262,9 +330,6 @@
         else if (key === "e") this.goForTwo();
       } else if (this.state === "kick") {
         if (key === "e" || key === "k" || key === " ") this.strikeKick();
-      } else if (this.state === "defcall") {
-        if (/^[1-9]$/.test(key)) this.chooseDefense(+key - 1);
-        else if (key === "e" && this.stateTime > 0.3) this.chooseDefense(-1);   // let the assistant call it
       } else if (this.state === "drive") {
         if (key === "e" && this.stateTime > 0.5) this.finishOpponentDrive();
       } else if (this.state === "final") {
@@ -274,20 +339,45 @@
     keyUp(key) { this.keys.delete(key.toLowerCase()); }
     releaseKeys() { this.keys.clear(); }
 
-    changePlay() {
+    // ---------- Playcalling screen (formation -> play, like ESPN NFL 2K5) ----------
+    openMenu() {
       if (this.state !== "ready") return;
-      this.playIndex = (this.playIndex + 1) % PLAYS.length;
-      this.buildFormation();
-      this.message = `Audible: ${this.play.name}.`;
+      const list = FORMATIONS[this.formIndex].plays;
+      this.menu = { open: true, f: this.formIndex, i: Math.max(0, list.indexOf(this.play.name)) };
     }
 
-    // Pick any play from the playbook (keys 1-6). The defense was called before this,
-    // so choosing a play that breaks your tendencies is how you fool it.
-    selectPlay(i) {
-      if (this.state !== "ready" || i < 0 || i >= PLAYS.length || i === this.playIndex) return;
-      this.playIndex = i;
+    menuKey(key) {
+      const m = this.menu, n = FORMATIONS.length;
+      const plays = () => FORMATIONS[m.f].plays;
+      if (key === "arrowleft" || key === "a") { m.f = (m.f + n - 1) % n; m.i = Math.min(m.i, plays().length - 1); this.previewMenu(); }
+      else if (key === "arrowright" || key === "d") { m.f = (m.f + 1) % n; m.i = Math.min(m.i, plays().length - 1); this.previewMenu(); }
+      else if (key === "arrowup" || key === "w") { m.i = (m.i + plays().length - 1) % plays().length; this.previewMenu(); }
+      else if (key === "arrowdown" || key === "s") { m.i = (m.i + 1) % plays().length; this.previewMenu(); }
+      else if (key === "f") this.flipPlay();
+      else if (key === "e" || key === "enter") this.confirmPlay();
+      else if (/^[1-9]$/.test(key) && +key - 1 < plays().length) { m.i = +key - 1; this.confirmPlay(); }
+    }
+
+    // The field behind the menu shows the highlighted formation and play.
+    previewMenu() {
+      const m = this.menu;
+      this.formIndex = m.f;
+      this.playIndex = PLAYS.indexOf(playNamed(FORMATIONS[m.f].plays[m.i]));
       this.buildFormation();
-      this.message = `Play call: ${this.play.name}.`;
+    }
+
+    confirmPlay() {
+      this.previewMenu();
+      this.menu.open = false;
+      this.stateTime = Math.max(this.stateTime, TUNING.snapGuard);
+      this.message = `${this.play.name} from ${FORMATIONS[this.formIndex].name}. Press E to snap.`;
+    }
+
+    // Mirror the formation and the play (F), as in 2K5's "flip play".
+    flipPlay() {
+      if (this.state !== "ready") return;
+      this.flip = !this.flip;
+      this.buildFormation();
     }
 
     // The ONLY way a scrimmage play begins.
@@ -300,7 +390,7 @@
       this.ball.state = "qb";
       this.qbUnsettled = 0;
       this.wrap = null;
-      this.handoffTimer = TUNING.handoffDelay;
+      this.handoffTimer = this.play.delay || TUNING.handoffDelay;
       for (const d of this.defense) d.react = rand(0.1, 0.25);
       this.crease = false;
       if (this.play.type === "run") { this.assignRunBlocks(); this.rollRunBlocking(); }
@@ -316,7 +406,7 @@
       for (const [blocker, defender] of [[lt, de1], [lg, dt1], [rg, dt2], [rt, de2], [c, will],
         [te, mike], [x, cb1], [z, cb2], [h, nickel]]) blocker.mark = defender;
       // On the sweep the guard pulls for the play-side linebacker.
-      if (this.play.gap > 4) { lg.mark = will; c.mark = dt1; }
+      if (Math.abs(this.play.gap) > 4) { lg.mark = will; c.mark = dt1; }
       // A tight end with nobody close enough would otherwise ignore his assignment.
       if (dist(te, ss) < dist(te, mike)) te.mark = ss;
     }
@@ -324,7 +414,7 @@
     // Not every run is blocked the same: sometimes a defender knifes through,
     // sometimes the hole is wide open.
     rollRunBlocking() {
-      const roll = Math.random(), lane = MID - this.play.gap;
+      const roll = Math.random(), lane = this.runLane;
       const stuff = TUNING.runStuffChance + (this.defCall.adj.box || 0) * 0.09;
       if (roll < stuff) {
         const near = this.defense
@@ -349,7 +439,7 @@
       this.aim = null;
       this.giveBallTo(this.rb, "handoff");
       // On run plays the back first presses toward the called gap.
-      if (this.play.type === "run") this.rb.burst = { y: clamp(MID - this.play.gap, 3, FIELD_W - 3), time: this.play.gap > 4 ? 0.9 : 0.35 };
+      if (this.play.type === "run") this.rb.burst = { y: this.runLane, time: Math.abs(this.play.gap) > 4 ? 0.9 : 0.35 };
       this.message = "Handoff! W/S steer, SPACE dive.";
     }
 
@@ -366,6 +456,7 @@
       for (const d of this.defense) {
         let delay = how === "handoff" ? rand(...TUNING.runRead) : rand(0.1, 0.32);
         if (how === "handoff" && this.crease) delay += rand(...TUNING.creaseDelay);
+        if (how === "handoff" && this.play.draw && d.pos !== "DL") delay += rand(0.3, 0.55);   // drew the back seven out of the box
         d.react = d.shoot ? 0 : Math.max(d.react, d.pos === "DL" ? 0.1 : delay);
       }
     }
@@ -738,7 +829,7 @@
           d.vx = dx / l * push; d.vy = dy / l * push;
           // ...and wall them off from the running lane.
           if (runner?.how === "handoff") {
-            const lane = MID - this.play.gap;
+            const lane = this.runLane;
             if (this.play.type === "run" && Math.abs(d.y - lane) < 4) d.vy += d.y >= lane ? 1.6 : -1.6;
           }
           d.x += d.vx * dt; d.y += d.vy * dt;
@@ -1120,8 +1211,8 @@
     }
 
     // You only play offense, so the away team's possession is simulated.
-    // The away team has the ball: you call the defense first (ai.js), then the drive plays out.
-    startOpponentDrive(start, intro = "") { this.askDefense(start, intro); }
+    // The away team has the ball: the drive plays out play by play (ai.js).
+    startOpponentDrive(start, intro = "") { this.simOpponentDrive(start, intro); }
 
     finishOpponentDrive() {
       if (this.state !== "drive") return;
@@ -1153,7 +1244,7 @@
     getHint() {
       switch (this.state) {
         case "ready": {
-          let hint = "E: SNAP  •  1-6 / Q: PICK PLAY";
+          let hint = this.menu.open ? "←/→ FORMATION  •  ↑/↓ PLAY  •  1-9 QUICK PICK  •  F FLIP  •  E SELECT" : "E: SNAP  •  Q: PLAYBOOK  •  F: FLIP PLAY";
           if (this.down === 4 && !this.conversion) hint += "  •  P: PUNT";
           if (this.canKick()) hint += `  •  K: ${this.fieldGoalDistance()}-YD FIELD GOAL`;
           return hint;
@@ -1165,7 +1256,6 @@
           if (this.ball.state === "air") return "BALL IN THE AIR";
           return `MOUSE: AIM  •  CLICK: THROW  •  WASD: MOVE  •  SHIFT: SCRAMBLE`;
         case "over": return "E: CONTINUE";
-        case "defcall": return "1-4: CALL YOUR DEFENSE  •  E: LET THE ASSISTANT CALL IT";
         case "pat": return "K: EXTRA POINT  •  E: GO FOR TWO";
         case "kick": return "E: KICK";
         case "drive": return "E: TAKE THE FIELD";
@@ -1174,7 +1264,7 @@
     }
   }
 
-  window.FootballCore = { PLAYS, MID, FIELD_W, clamp, dist, rand, drive, seek, TUNING };
+  window.FootballCore = { PLAYS, FORMATIONS, ROUTES, buildRoute, layout, playNamed, MID, FIELD_W, clamp, dist, rand, drive, seek, TUNING };
   window.FootballGame = FootballGame;
   window.FIELD_W = FIELD_W;
 })();
