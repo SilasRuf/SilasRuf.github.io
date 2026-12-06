@@ -52,7 +52,8 @@
     rating(player) {
       const key = player.team + player.num;
       if (!this.ratings[key]) this.ratings[key] = rand(0.8, 1.2);
-      return this.ratings[key];
+      // An attacking front (ai.js) gets a better rush from its linemen.
+      return this.ratings[key] * (player.team === "def" && player.pos === "DL" ? this.oppTeam.def.rush || 1 : 1);
     },
 
     setupProtection() {

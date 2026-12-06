@@ -415,7 +415,7 @@
     // sometimes the hole is wide open.
     rollRunBlocking() {
       const roll = Math.random(), lane = this.runLane;
-      const stuff = TUNING.runStuffChance + (this.defCall.adj.box || 0) * 0.09;
+      const stuff = TUNING.runStuffChance + (this.defCall.adj.box || 0) * 0.09 + (this.oppTeam.def.stuff || 0);
       if (roll < stuff) {
         const near = this.defense
           .filter(d => d.pos === "DL" || d.pos === "LB")

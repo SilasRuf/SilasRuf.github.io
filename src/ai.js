@@ -25,19 +25,35 @@
     "SPREAD OPTION":  { pass: 0.50, deep: 0.18, run: 1.08, line: 0.98, qb: 1.00, aggr: 0.6, note: "mixes the run and pass" },
     "BALANCED":       { pass: 0.52, deep: 0.20, run: 1.00, line: 1.00, qb: 1.00, aggr: 0.4, note: "no real weakness" }
   };
+  // The four macro defensive systems. Each one is a different mix of alignment, pass-rush design and coverage:
+  //   blitz/man/shell2 = base odds of sending extra rushers / playing man / showing two safeties high
+  //   sim   = share of blitzes that are "simulated" (a lineman drops into coverage so only four rush)
+  //   rush  = pass-rush strength of the defensive line, stuff = extra odds a run is stopped in the backfield
+  //   maxBlitz = ceiling on blitz odds, extraRush = may send 2-3 extra rushers
   const DEF = {
-    "BLITZ HEAVY": { blitz: 0.27, man: 0.55, shell2: 0.25, iq: 1.0,  note: "sends extra rushers" },
-    "ZONE SHELL":  { blitz: 0.07, man: 0.20, shell2: 0.65, iq: 1.0,  note: "sits back and rallies" },
-    "PRESS MAN":   { blitz: 0.14, man: 0.75, shell2: 0.15, iq: 0.95, note: "jams receivers" },
-    "BALANCED":    { blitz: 0.13, man: 0.45, shell2: 0.40, iq: 1.05, note: "disguises and adjusts" }
+    "VIC FANGIO TWO-HIGH / QUARTERS": { blitz: 0.05, man: 0.10, shell2: 0.85, iq: 1.05, stuff: -0.02, maxBlitz: 0.15,
+      note: "two safeties high, disguises Cover 4 / 6 / 3, rushes four" },
+    "MACDONALD / RAVENS SIMULATED PRESSURE & DISGUISE": { blitz: 0.42, man: 0.30, shell2: 0.45, iq: 1.10, sim: 1, maxBlitz: 0.55,
+      note: "shows blitz, rushes four, drops a lineman into coverage" },
+    "CHAOS / AGGRESSIVE PRESSURE": { blitz: 0.40, man: 0.55, shell2: 0.20, iq: 0.95, extraRush: true, maxBlitz: 0.55,
+      note: "heavy blitzing, zero looks, overload pressure" },
+    "SINGLE-HIGH / ATTACKING 4-3 FRONT": { blitz: 0.05, man: 0.50, shell2: 0.0, shellMax: 0.15, iq: 1.0, rush: 1.15, stuff: 0.06, maxBlitz: 0.12,
+      note: "one-gap penetration, single-high Cover 1 / Cover 3" }
   };
 
   const newScout = () => ({ w: {}, total: 0, throws: 0, hold: 2.2, burn: { box: 0, deep: 0, short: 0, role: 0 }, recent: [] });
 
   const methods = {
     initAI() {
-      const offName = pick(Object.keys(OFF)), defName = pick(Object.keys(DEF));
-      this.oppTeam = { offName, defName, off: OFF[offName], def: DEF[defName], homeDef: rand(0.94, 1.06) };
+      const offName = pick(Object.keys(OFF)); let defName = pick(Object.keys(DEF));
+      let def = DEF[defName];
+      // Chaos defenses come in two flavors: man-heavy (Spagnuolo-style) or disguised zone with some drops (Flores-style).
+      if (defName === "CHAOS / AGGRESSIVE PRESSURE") {
+        const man = chance(0.5);
+        def = man ? { ...def, man: 0.72, shell2: 0.1 } : { ...def, man: 0.25, shell2: 0.35, sim: 0.3 };
+        defName = man ? "CHAOS / AGGRESSIVE PRESSURE (SPAGNUOLO)" : "CHAOS / AGGRESSIVE PRESSURE (FLORES)";
+      }
+      this.oppTeam = { offName, defName, off: OFF[offName], def, homeDef: rand(0.94, 1.06) };
       this.scout = newScout();
       this.opp = { mem: {}, plan: null, stall: 0, drives: 0 };
       this.defCall = { adj: { active: [], label: "" } };
@@ -120,9 +136,11 @@
       if (adj.box > 0.2) man += adj.box * 0.15;
 
       this.coverage = chance(clamp(man, 0.08, 0.9)) ? "man" : "zone";
-      const nBlitz = chance(clamp(blitz, 0.02, 0.36)) ? (chance(0.18 + (s.hold > 2.8 ? 0.15 : 0)) ? 2 : 1) : 0;
+      const nBlitz = chance(clamp(blitz, 0.02, prof.maxBlitz || 0.36))
+        ? (prof.sim === 1 ? 1 : chance((prof.extraRush ? 0.4 : 0.18) + (s.hold > 2.8 ? 0.15 : 0)) ? (prof.extraRush && chance(0.3) ? 3 : 2) : 1) : 0;
       this.blitz = nBlitz > 0;
-      adj.shell2 = chance(clamp(shell2, 0.05, 0.9));
+      adj.shell2 = chance(clamp(shell2, prof.shellMax === undefined ? 0.05 : 0, prof.shellMax ?? 0.9));
+      adj.sim = nBlitz > 0 && chance(prof.sim || 0);
       adj.nBlitz = nBlitz;
       for (const k of ["box", "deep", "jam"]) if (adj[k] > 0.15) adj.active.push(k);
       if (adj.role) adj.active.push("role");
@@ -156,9 +174,12 @@
     applyDefenseCall() {
       const a = this.defCall.adj, los = this.ballOn, cap = x => Math.min(x, 109);
       const [dl0, dl1, dl2, dl3, will, mike, cb1, cb2, nickel, ss, fs] = this.defense;
+      const prof = this.oppTeam.def;
       const [x, h, te, z] = this.receivers;
       for (const d of this.defense) { d.sk = this.skillOf(d); d.speed *= d.sk.speed; d.recog = 0; d.hip = 0; d.err = null; d.lock = null; }
       const man = this.coverage === "man";
+      // Sim-pressure teams show the blitz look every snap: linebackers creep to the line before dropping or rushing.
+      if (prof.sim) { will.x = cap(los + 2.4); mike.x = cap(los + 2.4); }
 
       // Run defense: strong safety and linebackers come down.
       if (a.box > 0) {
@@ -192,6 +213,12 @@
       // Blitzers (never the deep safety).
       const pool = [mike, will, nickel, ss].sort(() => Math.random() - 0.5);
       for (let i = 0; i < a.nBlitz; i++) { const b = pool[i]; if (b) { b.job = "rush"; b.lock = null; } }
+      // Simulated pressure: a lineman peels off into a hook zone so the rush is still four.
+      if (a.sim) {
+        const dropper = [dl1, dl2][Math.floor(Math.random() * 2)];
+        dropper.job = "zone"; dropper.zone = { x: cap(los + 6), y: clamp(dropper.y + (dropper.y < MID ? 3 : -3), 8, FIELD_W - 8), deep: false };
+        dropper.speed *= 0.9;
+      }
       this.blitz = a.nBlitz > 0;
 
       // Film study on this exact play: defenders recognize the routes they have seen.
